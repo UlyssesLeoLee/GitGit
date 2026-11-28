@@ -139,6 +139,25 @@ async fn update_ref(
     Ok(())
 }
 
+/// True when the repository's HEAD names a branch that does not exist ✓.
+///
+/// `[FACT]` That is what git calls an **unborn** HEAD ✓ — a fresh bare
+/// repository has one ✓ (`refs/heads/master` or `refs/heads/main`, neither
+/// of which exists yet ✓). A detached HEAD is not this ✓ and is not
+/// touched ✓.
+async fn head_points_at_a_missing_branch(repo: &Path) -> Result<bool> {
+    let head = match std::fs::read_to_string(repo.join("HEAD")) {
+        Ok(h) => h,
+        Err(_) => return Ok(false),
+    };
+    let Some(target) = head.trim().strip_prefix("ref: refs/heads/") else {
+        return Ok(false);
+    };
+    Ok(rev_parse(repo, &format!("refs/heads/{target}"))
+        .await?
+        .is_none())
+}
+
 /// How many commits `to` has that `from` does not ✓.
 ///
 /// `[FACT]` With no `from` ✓ it counts every commit `to` has ✓ — which is
@@ -223,6 +242,24 @@ pub async fn sync_ref(repo: &Path, url: &str, remote: &str, branch: &str) -> Res
             };
             let commits = rev_list_count(repo, None, &tracking).await?;
             update_ref(repo, &local_ref, &remote_sha, None).await?;
+            // A repository whose HEAD names a branch that does not exist is
+            // an **unborn** HEAD ✓ — and it is what a fresh bare repo has
+            // ✓. Leaving it that way means the repository still serves
+            // nothing ✓: `git clone` of it warns that HEAD refers to a
+            // nonexistent ref ✓ and checks out no commit ✓. So when the
+            // HEAD is unborn ✓, point it at the branch that was just
+            // created ✓ — that is the branch the repository now serves ✓.
+            // A HEAD that names an **existing** branch is left alone ✓:
+            // that is the operator's choice of default branch ✓.
+            if head_points_at_a_missing_branch(repo).await? {
+                let (code, _out, err) = git(repo, &["symbolic-ref", "HEAD", &local_ref]).await?;
+                if code != 0 {
+                    return Err(GitGitError::Remote(format!(
+                        "could not point HEAD at {local_ref}: {}",
+                        err.trim()
+                    )));
+                }
+            }
             return Ok(SyncOutcome::Fetched { commits });
         }
     };
@@ -452,6 +489,75 @@ mod tests {
             rev_parse(&clone, "HEAD").await.unwrap(),
             expected,
             "the clone must carry the synced commit"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_sync_points_an_unborn_head_at_the_branch_it_created() {
+        let Some((bare, up, work)) = fixture("unborn-head") else {
+            return;
+        };
+        assert_eq!(
+            git(
+                &work,
+                &["push", up.to_str().unwrap(), "HEAD:refs/heads/main"]
+            )
+            .await
+            .unwrap()
+            .0,
+            0
+        );
+        // The bare repo's HEAD names `master`, which does not exist - the
+        // shape of a fresh bare repository, and what `git init --bare`
+        // leaves behind on a machine whose default branch is `master`.
+        assert_eq!(
+            git(&bare, &["symbolic-ref", "HEAD", "refs/heads/master"])
+                .await
+                .unwrap()
+                .0,
+            0
+        );
+        assert_eq!(rev_parse(&bare, "refs/heads/master").await.unwrap(), None);
+
+        sync_ref(&bare, up.to_str().unwrap(), "origin", "main")
+            .await
+            .unwrap();
+
+        // The branch was created ...
+        assert!(
+            rev_parse(&bare, "refs/heads/main").await.unwrap().is_some(),
+            "the sync must create the branch it fetched into"
+        );
+        // ... and the unborn HEAD now names it, so the repository serves
+        // it as its default instead of serving nothing.
+        let head = git(&bare, &["symbolic-ref", "HEAD"])
+            .await
+            .unwrap()
+            .1
+            .trim()
+            .to_string();
+        assert_eq!(
+            head, "refs/heads/main",
+            "an unborn HEAD must be pointed at the branch the sync created"
+        );
+        // And a clone of it is not empty.
+        let base = bare.parent().unwrap();
+        let clone = base.join("clone-of-unborn");
+        let (code, _out, err) = git(
+            base,
+            &[
+                "clone",
+                "-q",
+                bare.to_str().unwrap(),
+                clone.to_str().unwrap(),
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(code, 0, "a clone of the synced repository must work: {err}");
+        assert!(
+            rev_parse(&clone, "HEAD").await.unwrap().is_some(),
+            "the clone must carry a commit"
         );
     }
 
