@@ -182,22 +182,37 @@ Check ($sync2 -match 'up-to-date') "the second sync did not report that there wa
 #  1. Whitespace in a URL: rejected up front by validate_url. A space
 #     would be split by argv handling and could silently target the wrong
 #     repository, so refusing beats storing it.
-$spaced = 'https://example.invalid/r.git; touch spaced-pwned.txt'
-$spacedOut = (& $bin gitremote @commonArgs add spaced $spaced 2>&1) -join ' '
-Check ($LASTEXITCODE -ne 0) "a URL containing a space should be rejected, got: $spacedOut"
-Check (-not (Test-Path (Join-Path $stateDir 'spaced-pwned.txt'))) 'a spaced URL was executed as a shell command'
+#
+# The child process inherits the caller's working directory, and a shell
+# that WAS handed the URL would drop its marker file right there. So the
+# directory the child runs in is pinned to $work: the place the checks
+# look at is then the place the marker would land, instead of a guess.
+$originCwd = (Get-Location).Path
+Push-Location -LiteralPath $work
+try {
+    $spaced = 'https://example.invalid/r.git; touch spaced-pwned.txt'
+    $spacedOut = (& $bin gitremote @commonArgs add spaced $spaced 2>&1) -join ' '
+    Check ($LASTEXITCODE -ne 0) "a URL containing a space should be rejected, got: $spacedOut"
+    Check (-not (Test-Path (Join-Path $work 'spaced-pwned.txt'))) 'a spaced URL was executed as a shell command'
 
-#  2. Shell metacharacters with no whitespace: accepted and stored
-#     verbatim, because it is otherwise a legal git URL, but never handed
-#     to a shell. Single-quoted so PowerShell does not expand $( ) itself.
-#     $(id>.pwned2) contains no whitespace, which is what lets it past
-#     validate_url.
-$hostile = 'https://example.invalid/$(id>.pwned2).git'
-$badAdd = (& $bin gitremote @commonArgs add hostile $hostile 2>&1) -join ' '
-Check ($LASTEXITCODE -eq 0) "a metacharacter URL should be stored verbatim, got: $badAdd"
-$badSync = (& $bin gitremote @commonArgs sync hostile 2>&1) -join ' '
+    #  2. Shell metacharacters with no whitespace: accepted and stored
+    #     verbatim, because it is otherwise a legal git URL, but never handed
+    #     to a shell. Single-quoted so PowerShell does not expand $( ) itself.
+    #     $(id>.pwned2) contains no whitespace, which is what lets it past
+    #     validate_url.
+    $hostile = 'https://example.invalid/$(id>.pwned2).git'
+    $badAdd = (& $bin gitremote @commonArgs add hostile $hostile 2>&1) -join ' '
+    Check ($LASTEXITCODE -eq 0) "a metacharacter URL should be stored verbatim, got: $badAdd"
+    $badSync = (& $bin gitremote @commonArgs sync hostile 2>&1) -join ' '
+} finally {
+    Pop-Location
+}
+# The marker must be nowhere the child could have dropped it: the
+# directory it ran in, the vault root it was pointed at, and the directory
+# this script was started from.
+Check (-not (Test-Path (Join-Path $work 'pwned2'))) 'a URL was executed as a shell command'
 Check (-not (Test-Path (Join-Path $stateDir 'pwned2'))) 'a URL was executed as a shell command'
-Check (-not (Test-Path (Join-Path $work 'pwned2'))) 'a URL was executed as a shell command in the work dir'
+Check (-not (Test-Path (Join-Path $originCwd 'pwned2'))) 'a URL was executed as a shell command in the directory this script was started from'
 
 # ── rm ────────────────────────────────────────────────────────────────────
 $rmOut = (& $bin gitremote @commonArgs rm hostile 2>&1) -join ' '
