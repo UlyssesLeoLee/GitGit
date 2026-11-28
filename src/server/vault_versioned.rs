@@ -67,13 +67,14 @@
 //!   surfaces the situation in the sidecar `change_note`. Follow-up
 //!   PRs can wire actual byte-level restore; the metadata layer is
 //!   complete today.~~
-//!   **No longer true.** The sidecar records the `version_id` of every
-//!   write ✓, and both backends read a historical version's **exact
-//!   bytes** back ✓ — the e2e test `s3_vault_versioned_e2e_roundtrip`
-//!   asserts that v1, v2 and v3 come back byte for byte ✓ — and
-//!   `restore_to_version` puts those bytes back ✓. The one limitation
-//!   left is narrower: a **non-UTF-8** attachment reads back as a
-//!   marker string ✓ (`bytes_to_string_or_marker` ✓). That is a text
+//!   **No longer true.** Both backends read a historical version's
+//!   **exact bytes** back ✓ — the S3 one through the `version_id` the
+//!   server returns for that write ✓ (the sidecar records it ✓), the file
+//!   one through its attachment slot ✓ — and `restore_to_version` puts
+//!   those bytes back ✓. The e2e test `s3_vault_versioned_e2e_roundtrip`
+//!   asserts that v1, v2 and v3 come back byte for byte ✓. The one
+//!   limitation left is narrower: a **non-UTF-8** attachment reads back
+//!   as a marker string ✓ (`bytes_to_string_or_marker` ✓). That is a text
 //!   credential store's own limit ✓, not "the historical bytes are
 //!   unreachable" ✓.
 
