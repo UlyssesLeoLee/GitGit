@@ -32,6 +32,12 @@ $bin = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $bin) {
     throw "gitgit binary not found. Looked in:`n  " + ($candidates -join "`n  ") + "`nRun 'cargo build --bins' first."
 }
+# Resolve it to an absolute path. The script changes directory later (the
+# injection case pins the child's working directory), and a relative $bin -
+# which is what a relative CARGO_TARGET_DIR yields - would then be resolved
+# against the wrong directory, and the script would fail for a reason that
+# has nothing to do with what it is checking.
+$bin = (Resolve-Path -LiteralPath $bin).Path
 
 $failures = @()
 function Add-Failure($m) { $script:failures += $m }
@@ -193,7 +199,6 @@ try {
     $spaced = 'https://example.invalid/r.git; touch spaced-pwned.txt'
     $spacedOut = (& $bin gitremote @commonArgs add spaced $spaced 2>&1) -join ' '
     Check ($LASTEXITCODE -ne 0) "a URL containing a space should be rejected, got: $spacedOut"
-    Check (-not (Test-Path (Join-Path $work 'spaced-pwned.txt'))) 'a spaced URL was executed as a shell command'
 
     #  2. Shell metacharacters with no whitespace: accepted and stored
     #     verbatim, because it is otherwise a legal git URL, but never handed
@@ -207,12 +212,20 @@ try {
 } finally {
     Pop-Location
 }
-# The marker must be nowhere the child could have dropped it: the
+# The markers must be nowhere the child could have dropped them: the
 # directory it ran in, the vault root it was pointed at, and the directory
 # this script was started from.
-Check (-not (Test-Path (Join-Path $work 'pwned2'))) 'a URL was executed as a shell command'
-Check (-not (Test-Path (Join-Path $stateDir 'pwned2'))) 'a URL was executed as a shell command'
-Check (-not (Test-Path (Join-Path $originCwd 'pwned2'))) 'a URL was executed as a shell command in the directory this script was started from'
+#
+# `[FACT]` The metacharacter marker's name is `.pwned2` ✓, with the leading
+# dot ✓: the URL's redirect target is `id>.pwned2` ✓, and a shell parses
+# that as the command `id` redirected into the file `.pwned2` ✓. Checking
+# `pwned2` without the dot would pass **after** the injection had
+# happened ✓, which is the whole point of the assertion ✓.
+foreach ($markerDir in @($work, $stateDir, $originCwd)) {
+    Check (-not (Test-Path (Join-Path $markerDir 'spaced-pwned.txt'))) "a spaced URL was executed as a shell command (marker in $markerDir)"
+    Check (-not (Test-Path (Join-Path $markerDir '.pwned2'))) "a URL was executed as a shell command (marker in $markerDir)"
+    Check (-not (Test-Path (Join-Path $markerDir 'pwned2'))) "a URL was executed as a shell command (marker in $markerDir)"
+}
 
 # ── rm ────────────────────────────────────────────────────────────────────
 $rmOut = (& $bin gitremote @commonArgs rm hostile 2>&1) -join ' '
