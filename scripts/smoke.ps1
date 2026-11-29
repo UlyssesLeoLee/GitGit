@@ -234,6 +234,50 @@ try {
     Write-Status "git push -u origin feature"
     Invoke-Git push -u origin feature | ForEach-Object { Write-Status "  $_" }
     if ($LASTEXITCODE -ne 0) { Fail "push feature failed" }
+
+    # ── Server-side object check ──────────────────────────────────────────
+    # The ref on the server is NOT evidence that the server holds the
+    # commit. `git rev-parse --verify <ref>` answers with the sha a ref
+    # points at WHETHER OR NOT the repository has that object, so a push
+    # that reported success but left the object behind would satisfy a
+    # ref-only check -- exactly the failure mode
+    # scripts/verify-gitremote-e2e.ps1 exists for.
+    #
+    # `git cat-file -t <sha>` answers `commit` only when the object is
+    # really in the server's object store. The milestone phrase below is
+    # printed ONLY then: printing it unconditionally would be the very
+    # defect this check removes.
+    $bareRepo = Join-Path $reposDir "$RepoName.git"
+    Write-Status "checking the server repo for the pushed commit object"
+    $featureSha = ''
+    $refOut = @(Invoke-Git -C $bareRepo rev-parse --verify refs/heads/feature)
+    $refExit = $LASTEXITCODE
+    if ($refExit -eq 0) {
+        foreach ($line in $refOut) {
+            $trimmed = ([string]$line).Trim()
+            # 40 hex = SHA-1, 64 hex = SHA-256.
+            if ($trimmed -match '^[0-9a-f]{40}$' -or $trimmed -match '^[0-9a-f]{64}$') {
+                $featureSha = $trimmed
+                break
+            }
+        }
+    }
+    $objectType = ''
+    if ($featureSha) {
+        $typeOut = @(Invoke-Git -C $bareRepo cat-file -t $featureSha)
+        if ($LASTEXITCODE -eq 0) {
+            foreach ($line in $typeOut) {
+                $trimmed = ([string]$line).Trim()
+                if ($trimmed) { $objectType = $trimmed; break }
+            }
+        }
+    }
+    if ($objectType -eq 'commit') {
+        Write-Status "server repo holds the pushed commit object ($featureSha)"
+    }
+    else {
+        Write-Status "server repo does NOT hold the pushed commit object (refExit=$refExit sha='$featureSha' type='$objectType')"
+    }
 }
 finally {
     Pop-Location
@@ -296,20 +340,30 @@ try {
     $pushExit = $LASTEXITCODE
     $pushOut | ForEach-Object { Write-Status "  push-output: $_" }
     if ($pushExit -eq 0) {
-        # Some git versions exit 0 even on auth failure; check server log.
-        if (Test-Path $LogFile) {
-            $log = Get-Content $LogFile -Raw
-            if ($log -match 'authentication required|401|Unauthorized') {
-                Write-Status "  received expected auth challenge (in server stderr)"
-            } else {
-                Write-Status "  server log: $log"
-                Fail "unauthenticated push unexpectedly succeeded (exit=$pushExit, no auth challenge in server log)"
-            }
-        } else {
-            Fail "unauthenticated push unexpectedly succeeded (no server log)"
-        }
-    } else {
-        Write-Status "  push correctly rejected (exit=$pushExit)"
+        # The push SUCCEEDED. Nothing here shows the server rejected
+        # anything, so this must not turn into a green milestone. The old
+        # code did exactly that: a *successful* anonymous push was
+        # accepted as "rejected" whenever the SERVER's log happened to
+        # contain 401 / Unauthorized / authentication required -- and the
+        # server's log is shared by every request in the run (the
+        # authenticated pushes, the clones, the fetch), so an unrelated
+        # line could mint a green. The word "unauthenticated" also only
+        # ever reached the ST tier through Fail(), which writes to
+        # stderr, and the tier reads stdout only.
+        Fail "unauthenticated push unexpectedly succeeded (exit=0): the server accepted an anonymous push"
+    }
+    # The evidence is the push's own exit code: it is non-zero, so the
+    # push really was rejected. Whether the rejection was an auth
+    # CHALLENGE or the push failed for some other reason is reported as
+    # observed and never claimed -- the printed phrase states the exit
+    # code and says plainly whether the push's own output mentions a
+    # challenge.
+    $pushText = (($pushOut | ForEach-Object { [string]$_ }) -join "`n")
+    if ($pushText -match 'HTTP 401|401 Unauthorized|Authentication failed|could not read Username|terminal prompts disabled|Access denied') {
+        Write-Status "  unauthenticated push failed (exit=$pushExit, push output mentions an auth challenge)"
+    }
+    else {
+        Write-Status "  unauthenticated push failed (exit=$pushExit, push output shows no auth challenge: failure reason not identified)"
     }
 }
 finally {

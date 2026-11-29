@@ -14,8 +14,10 @@
     smoke.ps1 and adding the marker here — not duplicating logic.
 
     Baseline assertions are derived from scripts/regression-baseline.json
-    (`st.minAssertions`). The script counts positive markers and fails
-    if any expected marker is missing.
+    (`st.minAssertions`). The script asserts every expected marker
+    individually, and asserts the milestone COUNT exactly against that
+    baseline -- not as a floor, because a floor can never be the sole
+    cause of red when each marker is already asserted on its own.
 
 .PARAMETER SkipBuild
     If set, do not run `cargo build` first -- smoke.ps1 is told to use the
@@ -51,7 +53,14 @@ if (-not (Test-Path $baselinePath)) {
     exit 2
 }
 $baseline = Get-Content -Raw $baselinePath | ConvertFrom-Json
-$minAssertions = [int]$baseline.st.minAssertions
+# The EXACT number of milestones a full run is expected to produce. The
+# tier asserts the observed count against this number -- not a floor: a
+# milestone that went missing is already reported by its own case, so a
+# floor could never be the sole cause of red. See the count contract at
+# the bottom of this script. The baseline key keeps its historical name
+# (`minAssertions`), but the value is an exact expectation now.
+$baselineMilestones = [int]$baseline.st.minAssertions
+$expectedMilestones = $baselineMilestones
 
 $run = New-RegressionRun -Tier 'st'
 
@@ -108,12 +117,46 @@ $milestones = @(
     @{ Name='first_clone';                   Pattern='git clone \(first\)' },
     @{ Name='default_branch';                Pattern='default branch =' },
     @{ Name='initial_commit';                Pattern='initial commit on' },
-    @{ Name='push_main';                     Pattern='push -u origin' },
+    # The push to the repo's DEFAULT branch. The old pattern was
+    # `push -u origin`, which is a SUBSTRING of the feature line
+    # `git push -u origin feature` -- so this milestone went green off
+    # the FEATURE push and could not tell the two pushes apart. The
+    # pattern has to name the branch the push actually went to.
+    #
+    # That branch is not a constant of this repository: it is whatever
+    # `git init --bare` chose (src/server/subprocess.rs), i.e. git's
+    # `init.defaultBranch`. smoke.ps1 reads it back with
+    # `git symbolic-ref --short HEAD` and pushes to that name, so the log
+    # line reads `git push -u origin master` where git's default is
+    # master and `git push -u origin main` where it is main. Naming both
+    # keeps the check specific -- it cannot match `git push -u origin
+    # feature`, which is what the substring bug was about -- without
+    # pinning the tier to one machine's git configuration.
+    @{ Name='push_main';                     Pattern='git push -u origin (main|master)\b' },
     @{ Name='feature_branch';                Pattern='checkout -b feature' },
     @{ Name='feature_push';                  Pattern='git push.*origin feature|push -u origin feature' },
+    # The server-side object check. smoke.ps1 resolves refs/heads/feature
+    # in the SERVER's bare repo and then asks `git cat-file -t <sha>`; the
+    # milestone phrase is printed only when the answer is exactly
+    # `commit`. A ref alone is not proof: `git rev-parse --verify <ref>`
+    # answers with the sha a ref points at WHETHER OR NOT the repository
+    # holds that object -- the failure mode scripts/verify-gitremote-e2e.ps1
+    # exists for. The object check itself lives in scripts/smoke.ps1, right
+    # after the feature push succeeds, and runs against the server's bare
+    # repository ($reposDir/$RepoName.git).
+    @{ Name='server_holds_pushed_commit';    Pattern='server repo holds the pushed commit object' },
     @{ Name='second_clone';                  Pattern='git clone \(second\) for merge' },
     @{ Name='merge_commit';                  Pattern='merge commit verified in log' },
-    @{ Name='negative_auth_push_rejected';   Pattern='unauthenticated push|received expected auth challenge|push correctly rejected' }
+    # The anonymous push must have FAILED, and the evidence is the push's
+    # own exit code -- not the server's log. The old pattern
+    # (`unauthenticated push|received expected auth challenge|push
+    # correctly rejected`) matched a phrase that only ever reached stdout
+    # through a fallback branch that accepted a SUCCESSFUL push as
+    # "rejected" whenever the server's log happened to contain 401 /
+    # Unauthorized / authentication required; and its first alternative
+    # matched only a Fail() message, which goes to stderr -- a stream
+    # this tier never reads. The new phrase states the push's exit code.
+    @{ Name='negative_auth_push_rejected';   Pattern='unauthenticated push failed \(exit=\d+' }
 )
 
 # The `build` milestone is conditional on the tier actually building. With
@@ -124,6 +167,10 @@ $milestones = @(
 # that means".
 if ($SkipBuild) {
     $milestones = @($milestones | Where-Object { $_.Name -ne 'build' })
+    # The build milestone did not RUN -- it is recorded as a skip, not as
+    # a milestone that ran -- so the expected count drops by exactly one
+    # with it. The table and the baseline stay in step this way.
+    $expectedMilestones = $baselineMilestones - 1
     Skip-Case -Run $run -Name 'st.milestone.build' `
         -Reason '-SkipBuild was set: the tier did not build, so there is no build step to assert'
 }
@@ -143,11 +190,25 @@ Assert-Equal -Run $run -Name 'st.smoke_exit_code.is_zero' `
     -Expected 0 -Actual $exit `
     -Detail "smoke.ps1 exit=$exit"
 
-# Total milestone count check (defensive against future drift).
-$presentMilestones = ($milestones | Where-Object { $logText -match $_.Pattern }).Count
-Assert-True -Run $run -Name 'st.milestone_count.meets_baseline' `
-    -Condition ($presentMilestones -ge $minAssertions) `
-    -Detail "present=$presentMilestones baseline.min=$minAssertions"
+# Milestone count contract. The tier asserts every milestone
+# individually above, so a FLOOR could never be the sole cause of red: a
+# milestone that went missing was already reported by its own case, and
+# the floor was always implied by it. The count is therefore asserted
+# EXACTLY, the way the ut tier asserts its `expectedTotal`:
+#   * every milestone in the table must be present in the smoke log, and
+#   * the table must not have grown (or shrunk) without the baseline
+#     being re-agreed -- a drift in either direction is red.
+# `-SkipBuild` is accounted for above: the build milestone is dropped
+# from the table and recorded as a skip, so the expected count is one
+# lower and the skipped step is not counted as a milestone that ran.
+# `@(...)` is load-bearing: when exactly ONE milestone matches, Where-Object
+# returns that single hashtable, and `.Count` on a hashtable is its KEY count
+# (Name + Pattern = 2), not the number of matches. Without the array
+# wrapper the count would report 2 for a run that produced one milestone.
+$presentMilestones = @($milestones | Where-Object { $logText -match $_.Pattern }).Count
+Assert-Equal -Run $run -Name 'st.milestone_count.meets_baseline' `
+    -Expected $expectedMilestones -Actual $presentMilestones `
+    -Detail "expected=$expectedMilestones present=$presentMilestones (baseline=$baselineMilestones -SkipBuild=$SkipBuild table=$($milestones.Count))"
 
 # ── Report ─────────────────────────────────────────────────────────────────
 $outJson = Join-Path (Get-LogRoot) ('st-{0}.json' -f (Get-Date).ToString('yyyyMMdd-HHmmss'))
@@ -156,7 +217,7 @@ Write-Host ''
 Write-Host '── ST summary ──'
 Write-Host ('  smoke.ps1 exit      : {0}' -f $exit)
 Write-Host ('  duration            : {0}' -f (Format-Duration $sw.Elapsed.TotalSeconds))
-Write-Host ('  milestones present  : {0} / {1} (baseline.min={2})' -f $presentMilestones, $milestones.Count, $minAssertions)
+Write-Host ('  milestones present  : {0} / {1} (expected={2}, baseline={3})' -f $presentMilestones, $milestones.Count, $expectedMilestones, $baselineMilestones)
 Write-Host ('  regression cases    : pass={0} fail={1} skip={2}' -f $run.Pass, $run.Fail, $run.Skip)
 Write-Host ('  smoke log           : {0}' -f $logFile)
 Write-Host ('  json report         : {0}' -f $outJson)

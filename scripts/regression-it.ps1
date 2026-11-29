@@ -77,6 +77,7 @@ $baseline = Get-Content -Raw $baselinePath | ConvertFrom-Json
 # (cargo.exe/git.exe/curl.exe) and Linux (cargo/git/curl).
 $jq   = Get-ToolPath -Name 'jq'
 $curl = Get-ToolPath -Name 'curl'
+$git  = Get-ToolPath -Name 'git'
 if (-not $curl) {
     Write-Fail 'curl not found on PATH'
     exit 2
@@ -87,6 +88,13 @@ if (-not $curl) {
 # earned — so its absence is a setup error, not a warning.
 if (-not $jq) {
     Write-Fail 'jq not found on PATH (required for the JSON shape / array-length assertions)'
+    exit 2
+}
+# git is required for the "is this a repository git can operate on"
+# assertions below. Same reasoning as jq: a tier that quietly drops the
+# check would report a pass it never earned.
+if (-not $git) {
+    Write-Fail 'git not found on PATH (required for the repository-usability assertions)'
     exit 2
 }
 
@@ -194,7 +202,16 @@ try {
 
     $ready = Wait-HttpReady -Url "$baseUrl/api/health"
     if (-not $ready) {
-        Write-Fail "server did not become ready"
+        # `[FACT]` This must be a RECORDED failure, not a printed one.
+        # `Write-Fail` only prints (`scripts/lib/regression-common.ps1`),
+        # and the throw below unwinds into the `finally` and then into
+        # `exit 0`/`exit 1` on `$run.Fail` — so a server that never came
+        # up used to leave this tier **green with an empty report**: it
+        # had tested nothing and said so in no way. A tier that reports
+        # zero cases and exits 0 is the worst shape a gate can have.
+        Add-RegressionCase -Run $run -Name 'it.setup.server_ready' -Outcome fail `
+            -Detail 'the server never answered /api/health'
+        $run.SetupError = $true
         Get-Content $logFile -Tail 30 | ForEach-Object { Write-Host "  $_" }
         throw 'server not ready'
     }
@@ -250,8 +267,19 @@ try {
         -Detail '/api/health is deliberately outside the auth layer; a liveness probe that needs the password cannot report that the server is up when the password is the problem'
 
     # ── Run each baseline endpoint ──────────────────────────────────────────
+    $reposBodyFile = Join-Path $scratch 'repos-list.json'
+    $seenEndpoints = @{}
     foreach ($ep in $baseline.it.endpoints) {
         $name = "it.$($ep.method).$($ep.path)"
+        # `[FACT]` Three baseline entries share one method and path (the
+        # vault's write endpoint is called three times with different
+        # bodies and different expected statuses). Without an index they
+        # produced three cases with the SAME name in the report, so a
+        # reader could not tell which one failed.
+        $endpointKey = "$($ep.method) $($ep.path)"
+        $seenSoFar = if ($seenEndpoints.ContainsKey($endpointKey)) { $seenEndpoints[$endpointKey] } else { 0 }
+        $seenEndpoints[$endpointKey] = $seenSoFar + 1
+        if ($seenSoFar -gt 0) { $name += ".$seenSoFar" }
         if ($ep.PSObject.Properties.Name -contains 'body' -and $ep.body) {
             $name += '.with-body'
         }
@@ -389,6 +417,37 @@ try {
                     -Condition $body.Contains($needle) `
                     -Detail "body first 200 chars: $($body.Substring(0, [Math]::Min(200, $body.Length)))"
             }
+        }
+
+        # Keep the repository listing: the assertions after the loop need
+        # the names the API actually reports.
+        if ($ep.path -eq '/api/repos') {
+            Set-Content -Path $reposBodyFile -Value $body -Encoding utf8NoBOM -Force
+        }
+    }
+
+    # ── The repositories the API lists must be repositories git accepts ───
+    #
+    # `[FACT]` The API answers 200 with an EMPTY log for a repository git
+    # cannot read: `src/server/api.rs` maps git's exit 128 — which is what
+    # git returns outside a repository, and on a corrupt object store — to
+    # "no rows". So an endpoint that checks the JSON shape alone proves
+    # nothing about the repository behind it.
+    #
+    # `git rev-parse --git-dir` is git's own bar: it succeeds only for a
+    # directory git recognises as a repository. The same pairing the
+    # `verify-gitremote-e2e.ps1` gate uses: a ref alone does not prove the
+    # object is there, but the repository being a repository does prove it
+    # can be operated on.
+    if (Test-Path $reposBodyFile) {
+        $repoNames = @(& $jq -r '.[].name' $reposBodyFile 2>$null)
+        foreach ($repoName in $repoNames) {
+            if (-not $repoName) { continue }
+            $bare = Join-Path $reposDir "$repoName.git"
+            $probe = Invoke-External -FilePath $git -ArgumentList @('-C', $bare, 'rev-parse', '--git-dir')
+            Assert-True -Run $run -Name "it.repo.$repoName.is_a_git_repository" `
+                -Condition ($probe.ExitCode -eq 0) `
+                -Detail "git rev-parse --git-dir exit=$($probe.ExitCode) out=$($probe.StdOut)$($probe.StdErr)"
         }
     }
 }
