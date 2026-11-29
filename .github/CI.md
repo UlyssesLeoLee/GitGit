@@ -595,6 +595,44 @@ git 还能不能用**：
 - `[FACT]` 不覆盖**真实**的云盘凭据：`GITGIT_CLOUD_*_ACCESS_KEY` /
   `GITGIT_CLOUD_*_SECRET_KEY` 走环境变量，脚本每次现铸一个一次性 secret。
 
+## 四道端到端门禁：它们各自证明什么（2026-11-29）
+
+`rust-backend.yml` 的 `integration` job（`ubuntu-latest`）里有四道门禁，每一道都把**产品的二进制**跑一遍。库测试看不见二进制层的问题 —— 每个 `gitgit key *` 子命令里的 `Handle::current().block_on` panic 就是这么躲过去的。
+
+| 门禁（job 里的 step 名） | 脚本 | 证明什么 |
+|---|---|---|
+| `gitai end-to-end against a mock provider` | `scripts/verify-gitai-e2e.ps1` | `gitai commit --from-diff` 真把 diff 收集起来、给不可信内容打标、把埋的密钥脱敏、拼成请求发出去并解析回答 |
+| `gitremote end-to-end against real git repos` | `scripts/verify-gitremote-e2e.ps1` | 远端注册表落盘并在**新进程**里读得回来；`sync` 真把远端的提交搬进受管仓库，而那个仓库**服务得出**它 |
+| `cloud end-to-end against this repository's own object store` | `scripts/verify-cloud-e2e.ps1` | 云盘连接、真裸仓库备份、真损坏、真还原、**还原可撤销**、无物可留时不留快照 |
+| `S3 credential vault end-to-end against this repository's own object store` | `scripts/verify-s3-vault.ps1` | 凭据库经 S3 后端的完整往返：桶建好且版本化、未签名请求 403、产品二进制读写删全链路、列表里没有幽灵条目、版本条目带着它指向的字节的摘要 |
+
+> `[FACT]` 第四道门禁原本**不在任何 workflow 里** —— 它是给运维用的部署验证脚本，只在有人手动跑它时才跑 ⇒ ⇒ 「一条只有人记得才跑的门禁不是门禁」⇒ ⇒ 2026-11-29 接进 CI ✓（`CARGO_TARGET_DIR` 指向 UT 层已经编译过的目录 ⇒ ⇒ 不额外付一次冷编译 ✓）。
+
+### 每道门禁都有一条「因为错误的原因而绿」的断言
+
+| 门禁 | 曾经的假绿 | 现在断言的是 |
+|---|---|---|
+| `gitai` | 「请求体里有 `REDACTED`」—— 而 system prompt 本身就写着这个词 ⇒ **永远不可能失败** | 计数（样板 1 个 + 每个埋的密钥 1 个 ⇒ 至少 3 个）；外加「diff 自己的文本到了 provider」「Authorization 头带的是那个 key，且 key 不在 body 里」 |
+| `gitremote` | 「sync 之后远端跟踪 ref 指向对的 sha」—— 而 `git rev-parse --verify` **不管那个对象在不在**都这么回答 ⇒ ⇒ 「ref 建好了、对象没来」也能过 | 对象真的在（`cat-file -t`）、仓库仍然自洽（`fsck`）、受管仓库**服务得出**它（分支在、HEAD 解析得到、clone 带得到）、第二次 sync 说 `up-to-date`；注入检查改查**子进程真正的工作目录**，且 marker 的名字是 `.pwned2`（**带点**） |
+| `s3-vault` | 「列表里有 `openai` 这一行」⇒ 多出幽灵行照样过；「版本输出里有一行以 `v1` 开头」⇒ 摘要错了也照样过 | 列表里**没有**内部对象（sidecar / 附件槽）；版本条目带着**实际存进去的那些字节**的 sha256 与字节数 |
+| `cloud` | 「撤销后 blob 还在不在」—— 而损坏**根本没碰**那个 blob ⇒ 于是在一个 git 已不认的目录里 `cat-file` 失败、blob 读作「不在」⇒ 断言**因为错误的原因而绿**，而它底下压着一个真缺陷（还原丢空目录） | 正面问法（blob 仍可读且未变）+ 「还原后 / 撤销后那个目录仍是 git 肯操作的仓库」 |
+
+### 变异证明
+
+每一条新断言都被**临时改动逼红过一次**，随后逐一还原 ⇒ ⇒ 「门禁必须被喂过失败输入才算数」这条规则，第一次在这四道门禁上被逐条执行：
+
+| 变异 | 实测 |
+|---|---|
+| 还原时不建回空目录 | `exit 1`，**2 / 86 条红**：`the undo left a repository git operates on`、`the undo left the blob readable and unchanged` |
+| 把安全快照挪到交换之后取 | `exit 1`，**7 / 86 条红**（撤销的四条 + 无物可留那两条 + 计数那条） |
+| 让提交对象「不跟着 ref 一起到」 | `exit 1`，**2 条红**：`the synced commit object is not in the server repo`、`the server repo is not self-consistent after the sync` |
+| 少埋一个密钥 | `exit 1`，脱敏**计数**那条红（而旧的**存在性**检查照样绿 ⇒ 这就是「不可能失败的检查」长什么样） |
+| 把 diff 的一行改名 | `exit 1`，「diff 没有到 provider」那条红 |
+| 喂一个未过滤的列表 | `exit 1`，「列表里有内部对象」那条红 |
+| 换掉期望的摘要与字节数 | `exit 1`，版本条目那两条红 |
+
+> `[FACT]` 一条**因为错误的原因而绿**的断言，比没有断言更糟：它把下一个缺陷藏在后面。发现它的办法不是「读一遍断言」，而是**问「它凭什么绿」**，再**用变异把它逼红**。
+
 ## 触发器定义
 
 > `[FACT]` 2026-10-24 核验：下表逐字段核对自**六个** workflow 的 `on:` 块，不是凭印象写的。
