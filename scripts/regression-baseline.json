@@ -62,25 +62,28 @@
   },
   "it": {
     "description": "HTTP-level integration tests against a running gitgit server, hitting /api/* via curl. Distinct from ULYS-123's in-process axum oneshot tests in that these run against a real bound socket.",
+    "rationale": "The endpoints are asserted in ORDER, because the vault's value is what the order is for: two writes (v1 = sk-openai-abc, v2 = sk-openai-def), then a read-back that must carry v2's VALUE and its byte length, then the diff between v1 and v2, then a restore of v1 and a read-back that must carry v1's VALUE again, then a delete and a read-back that must carry a null value. The values were the point: the old baseline asserted version numbers and field NAMES, so a vault that stored the wrong bytes -- or wrote them where `get` does not read -- satisfied every assertion. A needle of the form `\"key\": value` becomes a jq EQUALITY test (`.value == \"sk-openai-def\"`); a bare field name (`\"refs\":`) is only a substring test, which is why the value-carrying entries use the `\"key\": value` form. The repository entries are checked with git itself: the API answers 200 with an EMPTY log for a repository git cannot read (git's exit 128 is mapped to 'no rows'), so `git rev-parse --git-dir` is what proves the directory behind the JSON is a repository git will operate on.",
     "endpoints": [
       { "method": "GET",  "path": "/api/health",                        "expectStatus": 200, "expectJsonContains": ["\"status\":\"ok\"", "\"backend\":\"versioned\"", "\"vault_online\":true"] },
       { "method": "GET",  "path": "/api/repos",                          "expectStatus": 200, "expectJsonShape": "array", "expectArrayLenEq": 2 },
       { "method": "GET",  "path": "/api/repos/does-not-exist",           "expectStatus": 404 },
       { "method": "GET",  "path": "/api/repos/..%2Fescape",              "expectStatus": 400, "expectBodyContains": "invalid repo name" },
-      { "method": "GET",  "path": "/api/repos/alpha/refs",               "expectStatus": 200, "expectJsonShape": "array", "minArrayLen": 0 },
+      { "method": "GET",  "path": "/api/repos/alpha/refs",               "expectStatus": 200, "expectJsonShape": "array" },
       { "method": "GET",  "path": "/api/repos/alpha/log",                "expectStatus": 200, "expectJsonShape": "array" },
       { "method": "GET",  "path": "/api/repos/alpha",                    "expectStatus": 200, "expectJsonContains": ["\"name\":\"alpha\"", "\"path\":", "\"refs\":", "\"log\":"] },
       { "method": "GET",  "path": "/api/vault/keys",                     "expectStatus": 200, "expectJsonShape": "array", "expectArrayLenEq": 0 },
       { "method": "POST", "path": "/api/vault/keys/openai/versions",     "expectStatus": 200, "body": "{\"value\":\"sk-openai-abc\"}", "expectJsonContains": ["\"version\":1", "\"key\":\"openai\""] },
       { "method": "POST", "path": "/api/vault/keys/openai/versions",     "expectStatus": 400, "body": "{\"value\":\"\"}", "expectBodyContains": "value" },
       { "method": "POST", "path": "/api/vault/keys/openai/versions",     "expectStatus": 200, "body": "{\"value\":\"sk-openai-def\"}", "expectJsonContains": ["\"version\":2"] },
-      { "method": "GET",  "path": "/api/vault/keys/openai",              "expectStatus": 200, "expectJsonContains": ["\"key\":\"openai\"", "\"current_version\":2"] },
+      { "method": "GET",  "path": "/api/vault/keys/openai",              "expectStatus": 200, "expectJsonContains": ["\"key\":\"openai\"", "\"current_version\":2", "\"value\":\"sk-openai-def\"", "\"byte_len\":14"] },
       { "method": "GET",  "path": "/api/vault/keys/openai/versions",     "expectStatus": 200, "expectJsonShape": "object", "expectJsonContains": ["\"key\":\"openai\"", "\"versions\":"] },
-      { "method": "GET",  "path": "/api/vault/keys/openai/diff?base=1&head=2", "expectStatus": 200, "expectJsonContains": ["\"base\":", "\"head\":", "\"object_changed\":"] },
+      { "method": "GET",  "path": "/api/vault/keys/openai/diff?base=1&head=2", "expectStatus": 200, "expectJsonContains": ["\"base\":", "\"head\":", "\"object_changed\":true"] },
       { "method": "POST", "path": "/api/vault/keys/openai/restore",      "expectStatus": 200, "body": "{\"target_version\":1}", "expectJsonContains": ["\"new_version\":"] },
+      { "method": "GET",  "path": "/api/vault/keys/openai",              "expectStatus": 200, "expectJsonContains": ["\"value\":\"sk-openai-abc\""] },
       { "method": "POST", "path": "/api/vault/keys/openai/restore",      "expectStatus": 400, "body": "{\"target_version\":0}", "expectBodyContains": "target_version" },
-      { "method": "GET",  "path": "/api/vault/keys/nope",                "expectStatus": 200 },
-      { "method": "DELETE","path": "/api/vault/keys/openai",             "expectStatus": 204 }
+      { "method": "GET",  "path": "/api/vault/keys/nope",                "expectStatus": 200, "expectJsonContains": ["\"value\":null"] },
+      { "method": "DELETE","path": "/api/vault/keys/openai",             "expectStatus": 204 },
+      { "method": "GET",  "path": "/api/vault/keys/openai",              "expectStatus": 200, "expectJsonContains": ["\"value\":null"] }
     ]
   },
   "st": {
