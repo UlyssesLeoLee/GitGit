@@ -75,7 +75,7 @@
       { "method": "POST", "path": "/api/vault/keys/openai/versions",     "expectStatus": 200, "body": "{\"value\":\"sk-openai-abc\"}", "expectJsonContains": ["\"version\":1", "\"key\":\"openai\""] },
       { "method": "POST", "path": "/api/vault/keys/openai/versions",     "expectStatus": 400, "body": "{\"value\":\"\"}", "expectBodyContains": "value" },
       { "method": "POST", "path": "/api/vault/keys/openai/versions",     "expectStatus": 200, "body": "{\"value\":\"sk-openai-def\"}", "expectJsonContains": ["\"version\":2"] },
-      { "method": "GET",  "path": "/api/vault/keys/openai",              "expectStatus": 200, "expectJsonContains": ["\"key\":\"openai\"", "\"current_version\":2", "\"value\":\"sk-openai-def\"", "\"byte_len\":14"] },
+      { "method": "GET",  "path": "/api/vault/keys/openai",              "expectStatus": 200, "expectJsonContains": ["\"key\":\"openai\"", "\"current_version\":2", "\"value\":\"sk-openai-def\"", "\"byte_len\":13"] },
       { "method": "GET",  "path": "/api/vault/keys/openai/versions",     "expectStatus": 200, "expectJsonShape": "object", "expectJsonContains": ["\"key\":\"openai\"", "\"versions\":"] },
       { "method": "GET",  "path": "/api/vault/keys/openai/diff?base=1&head=2", "expectStatus": 200, "expectJsonContains": ["\"base\":", "\"head\":", "\"object_changed\":true"] },
       { "method": "POST", "path": "/api/vault/keys/openai/restore",      "expectStatus": 200, "body": "{\"target_version\":1}", "expectJsonContains": ["\"new_version\":"] },
