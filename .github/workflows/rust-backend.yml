@@ -450,6 +450,47 @@ jobs:
         if: steps.detect.outputs.rust_backend == 'true'
         run: pwsh -NoProfile -File scripts/verify-cloud-e2e.ps1
 
+      - name: S3 credential vault end-to-end against this repository's own object store
+        # [FACT] This script was written for the OPERATOR - it verifies a
+        # deployment of the object store - and until now no workflow ran
+        # it. The S3 credential path was covered by the library tests and
+        # by whoever happened to run the script by hand; a gate that only
+        # runs when a human remembers it is not a gate.
+        #
+        # What this step asserts, in order:
+        #   * the object store starts and provisions the bucket with
+        #     versioning enabled;
+        #   * the bucket is not anonymously readable: an UNSIGNED list
+        #     request is answered 403, because every request has to be
+        #     SigV4-signed. A 200 there would be the actual defect;
+        #   * the PRODUCT BINARY round-trips a credential through the S3
+        #     backend - `gitgit key set` / `get` / `list-keys` /
+        #     `versions` / `delete` - with the backend selected by
+        #     `GITGIT_VAULT_BACKEND=s3`: the backend switch, the SigV4
+        #     signing, the server, and the read-back;
+        #   * the listing carries USER KEYS ONLY: no sidecar
+        #     (`<key>.versions.json`) and no attachment slot
+        #     (`<key>.v<N>.bin`) leaks into it;
+        #   * the version entry identifies the bytes it points at: the
+        #     sha256 and the byte length of the value that was stored;
+        #   * BOTH vault end-to-end tests really execute and really pass,
+        #     in an ordinary `cargo test` run - without `--ignored`.
+        #
+        # The endpoint is this repository's own `gitgit-objectstore` binary,
+        # started by the script on a free port with a fresh throwaway
+        # secret in its environment: no third-party server, and no
+        # credential on a command line or in a log line.
+        #
+        # `CARGO_TARGET_DIR` points at the directory the UT tier already
+        # built into, so this step does not pay for a second cold compile.
+        #
+        # No continue-on-error, no `|| true`: a credential vault that
+        # cannot round-trip a secret fails this job and blocks the merge.
+        if: steps.detect.outputs.rust_backend == 'true'
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target-regression
+        run: pwsh -NoProfile -File scripts/verify-s3-vault.ps1
+
       - name: Upload regression logs
         # [FACT] `if: always()` is left exactly as it was, deliberately.
         # This upload is diagnostic: it exists so that a FAILED tier's logs
