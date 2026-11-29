@@ -60,13 +60,23 @@
 //!
 //! ## Known gaps (V0)
 //!
-//! * `get_at_version` returns the *latest* value only. Restoring a
+//! * ~~`get_at_version` returns the *latest* value only. Restoring a
 //!   historical version's *bytes* is currently impossible from the
 //!   `rust-s3` 0.37 surface used here (no `versionId` lookup). Each
 //!   backend writes a marker in place of the historical bytes and
 //!   surfaces the situation in the sidecar `change_note`. Follow-up
 //!   PRs can wire actual byte-level restore; the metadata layer is
-//!   complete today.
+//!   complete today.~~
+//!   **No longer true.** Both backends read a historical version's
+//!   **exact bytes** back ✓ — the S3 one through the `version_id` the
+//!   server returns for that write ✓ (the sidecar records it ✓), the file
+//!   one through its attachment slot ✓ — and `restore_to_version` puts
+//!   those bytes back ✓. The e2e test `s3_vault_versioned_e2e_roundtrip`
+//!   asserts that v1, v2 and v3 come back byte for byte ✓. The one
+//!   limitation left is narrower: a **non-UTF-8** attachment reads back
+//!   as a marker string ✓ (`bytes_to_string_or_marker` ✓). That is a text
+//!   credential store's own limit ✓, not "the historical bytes are
+//!   unreachable" ✓.
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -199,16 +209,23 @@ pub trait VersionedVault: Vault + Send + Sync {
     async fn set_with_version(&self, key: &str, value: &str) -> Result<i32>;
 
     /// Fetch the byte content stored at a historical version.
-    /// V0 returns `Ok(None)` for any version other than the latest; the
-    /// metadata is reliable but historical byte payload requires a
-    /// follow-up commit (see module-level "Known gaps").
+    ///
+    /// `[FACT]` It returns the bytes of **that** version ✓, not the
+    /// latest one ✓ — the sidecar's `version_id` is looked up on the S3
+    /// backend ✓ and the attachment slot is the fallback ✓ (and the
+    /// fallback is the only path on the file backend ✓).
     async fn get_at_version(&self, key: &str, version: i32) -> Result<Option<String>>;
 
     /// Re-point `key`'s current bytes to the value stored at
     /// `target_version`. The previous current value is preserved as a
     /// new version entry so the timeline still carries a complete audit
-    /// trail; `target_version`'s bytes remain unchanged (only metadata
-    /// refers to them). Returns the new current version number.
+    /// trail. Returns the new current version number.
+    ///
+    /// `[FACT]` The historical **bytes** are written back ✓, not just
+    /// referred to ✓: the attachment slot for `target_version` is read ✓
+    /// and the value is set from it ✓ — so `get` returns the historical
+    /// value afterwards ✓. The pre-restore snapshot keeps the value that
+    /// was there before ✓, so the restore itself is undoable ✓.
     async fn restore_to_version(&self, key: &str, target_version: i32) -> Result<i32>;
 
     /// Compare two version snapshots.
@@ -1281,12 +1298,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn file_vault_versioned_restore_appends_marker_entry() {
+    async fn file_vault_versioned_restore_puts_the_historical_bytes_back() {
         let (v, dir) = fresh_vault("restore");
         v.set_with_version("k", "v1").await.unwrap();
         v.set_with_version("k", "v2").await.unwrap();
         let new_version = v.restore_to_version("k", 1).await.unwrap();
-        // restore appends two entries (pre-restore snapshot + restored marker).
+        // restore appends two entries (pre-restore snapshot + restored entry).
         let versions = v.list_versions("k").await.unwrap();
         assert!(new_version >= 3, "expected version >= 3, got {new_version}");
         assert!(
@@ -1296,6 +1313,15 @@ mod tests {
                 .map(|n| n.starts_with("Restored from version 1"))
                 .unwrap_or(false)),
             "sidecar should record a 'Restored from version 1' entry: {versions:?}"
+        );
+        // AND the bytes come back. The restore is byte-level, not a
+        // pointer: it reads the attachment slot and writes those bytes
+        // back. The module documentation used to say the opposite, so the
+        // claim is pinned here rather than left to the prose.
+        assert_eq!(
+            v.get("k").await.unwrap().as_deref(),
+            Some("v1"),
+            "the restore must put the historical bytes back, not merely point at them"
         );
         // Sidecar file actually lives on disk.
         let sidecar = dir.join("_versions").join("k.versions.json");
@@ -1631,7 +1657,27 @@ mod tests {
         assert_eq!(r2b, "sk-ut-v2");
         assert_eq!(r3b, "sk-ut-v3");
 
-        // 5. A version the sidecar never saw must still return Ok(None)
+        // 6. A restore puts the historical bytes BACK: the value `get`
+        //    returns after restoring v1 must be v1's bytes. The module
+        //    documentation used to say the opposite ("restoring a
+        //    historical version's bytes is currently impossible"), so the
+        //    claim is pinned here rather than left to the prose.
+        let restored = v.restore_to_version("openai", 1).await.expect("restore v1");
+        assert!(
+            restored >= 4,
+            "the restore appends its own entries (pre-restore + restored): {restored}"
+        );
+        let after = v
+            .get("openai")
+            .await
+            .expect("get after restore")
+            .expect("present after restore");
+        assert_eq!(
+            after, "sk-ut-v1",
+            "the restore must put v1's bytes back, not merely point at them"
+        );
+
+        // 7. A version the sidecar never saw must still return Ok(None)
         //    (no entry, no versionId lookup attempted).
         let absent = v
             .get_at_version("nonexistent", 1)

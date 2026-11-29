@@ -100,8 +100,8 @@ pub trait VersionedVault: Vault + Send + Sync {
 
 | Backend | Sidecar 位置 | Historical byte 还原 |
 |---|---|---|
-| `FileVault` | `<root>/_versions/<key-encoded>.versions.json`（atomic write temp+rename） | **不可还原** —— `set` 直接覆盖原文件；保留 metadata 但 bytes 只做 marker |
-| `MinioVault` | `gitgit-vault/<key>.versions.json` 同 bucket sidecar object | **V0.2 已真接 minIO server-side versioning**：sidecar 每条 entry 记录 minIO 返回的 `x-amz-version-id`; `get_at_version` 优先用 `presign_get` + 自定义 `versionId` query 拼签名 URL, 调 reqwest 直读 minIO server-side bytes; attachment slot 仅作 fallback |
+| `FileVault` | `<root>/_versions/<key-encoded>.versions.json`（atomic write temp+rename） | **可还原** ✓ —— 每次 `set_with_version` 都把当次的字节写进**附件槽** `<key>.v<N>.bin` ✓，`get_at_version` 从附件槽读回**那一版的字节** ✓，`restore_to_version` 把那些字节**写回主槽** ✓（还原前的那份当前值另存一版 ✓ ⇒ 还原本身可撤销 ✓） |
+| `S3Vault`（原 `MinioVault` ✓ —— minIO 退役后随仓内对象存储一起改名 ✓） | `<key_prefix><key>.versions.json` 同 bucket sidecar object | **V0.2 已真接 server-side versioning** ✓：sidecar 每条 entry 记录服务端返回的 `x-amz-version-id` ✓；`get_at_version` 优先用 `presign_get` + 自定义 `versionId` query 拼签名 URL 直读服务端那版字节 ✓，附件槽仅作 fallback ✓；`restore_to_version` 同为**字节级**还原 ✓ |
 
 ### 2.3.1 T8 验收口径变更（2026-10-03，ADR 本体不变）
 
