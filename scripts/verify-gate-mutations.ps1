@@ -59,6 +59,14 @@
     load-bearing part of the check be switched off is a footgun wearing a
     convenience's clothes. The baseline costs a few seconds per gate.
 
+    `[FACT]` The run uses **ONE** target directory for everything: the
+    cloud gate builds into it (`-TargetDir`), the gates that use the
+    binary instead of building it find it there (`CARGO_TARGET_DIR`),
+    and the rebuild after a mutation lands there too. Three different
+    rules for three different pieces would leave the binary that was
+    compiled from the MUTATED source exactly where the next gate looks
+    for it.
+
     `[FACT]` This script is **not** an automatic gate. It edits the
     working tree, so it is a script a person runs on purpose
     (`-List` to see the mutations, no arguments to run them all). The
@@ -110,6 +118,30 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 
 $script:repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+
+# ── ONE target directory for the whole run ────────────────────────────────────
+# `[FACT]` The cloud gate builds into `<repo>/target-regression` by default
+# and takes a `-TargetDir`; the two gates that use the binary instead of
+# building it look in `CARGO_TARGET_DIR` first, then `<repo>/target-regression`,
+# then `<repo>/target`; and the rebuild after a mutation has to land in
+# the directory the gate used.
+# `[FACT]` Those are three different rules. If the rebuild goes somewhere
+# else from the one the gate built into, the binary that was compiled
+# from the MUTATED source stays exactly where the next gate looks for it
+# - and the next gate then runs against the mutation instead of against
+# the product. So the run picks ONE directory and hands it to everybody:
+# the cloud gate through `-TargetDir`, the other gates through
+# `CARGO_TARGET_DIR`, and the rebuild through the same environment.
+# `[FACT]` The default is the cloud gate's own default,
+# `<repo>/target-regression` - which is also where this repository's own
+# regression tiers build (they set the same directory on purpose, so
+# they do not fight the main `./target` for the cargo package-cache lock).
+$script:targetDir = if ($env:CARGO_TARGET_DIR) {
+    $env:CARGO_TARGET_DIR
+} else {
+    Join-Path $script:repoRoot 'target-regression'
+}
+$env:CARGO_TARGET_DIR = $script:targetDir
 
 # ── the gates ──────────────────────────────────────────────────────────────────
 # `[FACT]` The gate scripts are the ones CI runs, with the same shape:
@@ -413,8 +445,11 @@ function Get-GateInvocation {
     $scriptPath = Join-Path $script:repoRoot $gate.script
     $gateArgs = @('-NoProfile', '-File', $scriptPath)
     $gateArgs += @($gate.extra)
-    if ($Name -eq 'cloud' -and $env:CARGO_TARGET_DIR) {
-        $gateArgs += @('-TargetDir', $env:CARGO_TARGET_DIR)
+    if ($Name -eq 'cloud') {
+        # `[FACT]` Always, not only when `CARGO_TARGET_DIR` happens to be
+        # set: the gate must build into the directory the rebuild after
+        # the mutation will use.
+        $gateArgs += @('-TargetDir', $script:targetDir)
     }
     return @{ Script = $scriptPath; Args = $gateArgs }
 }
@@ -453,6 +488,12 @@ function Invoke-ProductBuild {
     $cargo = (Get-Command cargo -ErrorAction SilentlyContinue).Source
     if (-not $cargo) { throw 'cargo not found on PATH; the gates build the product binary from this repository' }
     $outFile = Join-Path $ScratchDir 'rebuild.out.txt'
+    # `[FACT]` `CARGO_TARGET_DIR` is set for the whole run (see
+    # `$script:targetDir`), so this rebuild lands in the SAME directory
+    # the gate built into. A rebuild into a different directory would
+    # leave the binary that was compiled from the MUTATED source exactly
+    # where the next gate looks for it - and the next gate would then
+    # run against the mutation instead of against the product.
     & $cargo build --locked --bin gitgit --bin gitgit-objectstore *> $outFile
     $code = $LASTEXITCODE
     $text = ''
@@ -580,7 +621,8 @@ if ($CheckAnchors) {
 Write-Host ''
 Write-Host '  gate mutations: proving that the gates still bite' -ForegroundColor Cyan
 Write-Host ("  repo    : {0}" -f $script:repoRoot)
-Write-Host ("  cargo   : {0}" -f $(if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { '(unset - the gates will use their own defaults)' }))
+Write-Host ("  cargo   : {0}" -f $(if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { '(unset)' }))
+Write-Host ("  targets : {0}   (one directory for the gates AND the rebuild)" -f $script:targetDir)
 
 $scratch = Join-Path $script:repoRoot 'target-regression/gate-mutations'
 New-Item -ItemType Directory -Force -Path $scratch | Out-Null
