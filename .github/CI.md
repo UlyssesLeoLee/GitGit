@@ -580,7 +580,7 @@ git 还能不能用**：
 | 变异 | 期望 | 实测 |
 | --- | --- | --- |
 | 还原时**不建回空目录**（修复前的行为） | 失败并点名 | `exit 1`，**2 / 86 条红**：`the undo left a repository git operates on`（`git does not recognise the undone repository as a repository`）、`the undo left the blob readable and unchanged`（expected=`cloud e2e payload` actual=``） |
-| 把安全快照挪到**交换之后**取（于是它抓到的是还原**带进来的**状态，而不是被替换掉的状态） | 失败并点名 | `exit 1`，**7 / 86 条红**：`the undo put the damaged HEAD back`（实际 `ref: refs/heads/main`）、`the undo left the branch ref deleted, as the damage had it`、`the undo put the marker file back`、`the undo brought the damaged content back`、`the undo's safety snapshot is not the one it just restored`、`the restore into a missing repository says there was nothing to replace`、`the restore into a missing repository printed no safety snapshot key` |
+| 把安全快照挪到**交换之后**取（于是它抓到的是还原**带进来的**状态，而不是被替换掉的状态） | 失败并点名 | `exit 1`，**6 / 86 条红**：`the undo put the damaged HEAD back`（实际 `ref: refs/heads/main`）、`the undo left the branch ref deleted, as the damage had it`、`the undo put the marker file back`、`the undo brought the damaged content back`、`the restore into a missing repository says there was nothing to replace`、`the restore into a missing repository printed no safety snapshot key`。另有 `the restore with nothing to replace left no new object on the disk` **取决于秒**（同一条变异两次实测分别是 7 条红与 6 条红）⇒ 不计入契约，机制见「可执行的变异清单」一节 |
 | 还原 | 绿 | `exit 0`，86 条全过 |
 
 `[FACT]` 这两个变异挑的都是**语义**而不是**存在性**：安全快照照样被写了、key 照样被打印
@@ -624,14 +624,143 @@ git 还能不能用**：
 | 变异 | 实测 |
 |---|---|
 | 还原时不建回空目录 | `exit 1`，**2 / 86 条红**：`the undo left a repository git operates on`、`the undo left the blob readable and unchanged` |
-| 把安全快照挪到交换之后取 | `exit 1`，**7 / 86 条红**（撤销的四条 + 无物可留那两条 + 计数那条） |
-| 让提交对象「不跟着 ref 一起到」 | `exit 1`，**2 条红**：`the synced commit object is not in the server repo`、`the server repo is not self-consistent after the sync` |
+| 把安全快照挪到交换之后取 | `exit 1`，**6 / 86 条红**（撤销的四条 + 无物可留那两条）；另有一条**取决于秒**，不计入契约 |
+| 让提交对象「不跟着 ref 一起到」 | `exit 1`，**3 条红**：`the synced commit object is not in the server repo`、`the server repo is not self-consistent after the sync`、`a clone of the managed repository failed` |
 | 少埋一个密钥 | `exit 1`，脱敏**计数**那条红（而旧的**存在性**检查照样绿 ⇒ 这就是「不可能失败的检查」长什么样） |
 | 把 diff 的一行改名 | `exit 1`，「diff 没有到 provider」那条红 |
 | 喂一个未过滤的列表 | `exit 1`，「列表里有内部对象」那条红 |
 | 换掉期望的摘要与字节数 | `exit 1`，版本条目那两条红 |
 
+> `[FACT]` 这七条**现在是可执行的**：`scripts/verify-gate-mutations.ps1` 会把每一条跑一遍，
+> 要求门禁**红在指定的断言上**，再按字节还原。见下一节。
+
 > `[FACT]` 一条**因为错误的原因而绿**的断言，比没有断言更糟：它把下一个缺陷藏在后面。发现它的办法不是「读一遍断言」，而是**问「它凭什么绿」**，再**用变异把它逼红**。
+
+## 可执行的变异清单：`scripts/verify-gate-mutations.ps1`（2026-11-29）
+
+上一节那张变异表是**一次下午的记录**，不是**一条会一直重跑的检查**。表格回答的是
+「2026-11-29 那天，那道门禁还会咬人吗」；它不回答「下个月它还会咬人吗」。
+
+`[FACT]` `scripts/verify-gate-mutations.ps1` 把那张表变成**可执行**的清单。每一条变异走
+同一条四步：
+
+| 步骤 | 做什么 | 为什么必须是这一步 |
+| --- | --- | --- |
+| 1 | **先跑一遍门禁，要求它是绿的** | 一道本来就红的门禁证明不了任何事 |
+| 2 | 改一个文件（产品源码或门禁夹具） | 改的必须是「门禁声称要检查的那件事」 |
+| 3 | 再跑一遍门禁，要求它**红**，而且**红在指定的那些断言上**，并且**退出码是 1** | 「门禁红了」不是结论，「门禁红在这些断言上」才是；退出码 1 才是「跑完并判红」—— 被杀掉的门禁即使已经打印了预期的失败，也不算 |
+| 4 | **按字节**还原，校验还原前后 SHA-256 相同，**再重建一次二进制** | 文本模式的还原会顺手改掉行尾；还原后与变异前不逐字节相同，就不是还原；而两道门禁**不自己构建**，它们用的是 target 目录里那份 —— 那份是被**变异源码**编译出来的 |
+
+`[FACT]` 锚点按 `\r?\n` 匹配，所以它不依赖检出时是 CRLF 还是 LF。`-CheckAnchors` 单独检查
+这件事，把「锚点漂移」和「门禁不咬人」分开报。
+
+`[FACT]` 变异**一个一个跑**。两轮同时改同一个文件，会互相覆盖对方的还原，最后留在树里
+的是**变异态**，而两轮的日志都写着「RED」。
+
+`[FACT]` 它**不是自动门禁**：它要改工作树，所以它是**人**按故意去跑的脚本。自动门禁是
+它驱动的那四道。
+
+### 清单里的七条变异
+
+| id | 改什么 | 门禁必须红在哪 | 红的条数 |
+| --- | --- | --- | --- |
+| `cloud-restore-empty-dirs` | `src/cloud/backup.rs`：删掉「重建空目录」那个循环 | 2 条 | 2 |
+| `cloud-safety-snapshot-after-swap` | `src/cloud/backup.rs`：把安全快照那一段**挪到交换之后** | 6 条 | 6（+1 取决于秒，见下） |
+| `gitai-one-fewer-secret` | `scripts/verify-gitai-e2e.ps1`：少埋一个密钥 | 1 条 | 1 |
+| `gitai-diff-line-renamed` | `scripts/verify-gitai-e2e.ps1`：把 diff 的一行改名 | 1 条 | 1 |
+| `s3vault-unfiltered-listing` | `src/server/vault.rs`：去掉内部对象的过滤 | 1 条 | 1 |
+| `s3vault-wrong-digest` | `scripts/verify-s3-vault.ps1`：换掉期望的摘要与字节数 | 2 条 | 2 |
+| `gitremote-commit-object-missing` | `scripts/verify-gitremote-e2e.ps1`：把服务端仓库的对象库清空 | 3 条 | 3 |
+
+### 实测（2026-11-29，本机一轮 135–3108 秒 —— 机器上有没有别的仓在编译，差一个数量级）
+
+| id | 门禁 | 基线 | 点名的断言 | 红的条数 | 还原 |
+| --- | --- | --- | --- | --- | --- |
+| `cloud-restore-empty-dirs` | cloud | 绿 | 2 / 2 | 2 | 逐字节一致（SHA-256 相同） |
+| `cloud-safety-snapshot-after-swap` | cloud | 绿 | 6 / 6 | 6 或 7（另有一条**取决于秒**，见下） | 逐字节一致 |
+| `gitai-one-fewer-secret` | gitai | 绿 | 1 / 1 | 1 | 逐字节一致 |
+| `gitai-diff-line-renamed` | gitai | 绿 | 1 / 1 | 1 | 逐字节一致 |
+| `s3vault-unfiltered-listing` | s3vault | 绿 | 1 / 1 | 1 | 逐字节一致 |
+| `s3vault-wrong-digest` | s3vault | 绿 | 2 / 2 | 2 | 逐字节一致 |
+| `gitremote-commit-object-missing` | gitremote | 绿 | 3 / 3 | 3 | 逐字节一致 |
+
+`[FACT]` 「点名的断言」那一列是**契约**：每一次运行，那几条必须**红**。「红的条数」是那一次
+运行里实际变红的总数 —— 它可以比契约多，因为一条变异常常会带出别的断言。
+
+`[FACT]` 跑完之后工作树与开跑之前**逐行相同**（`git status --porcelain` 前后对比，不是
+「工作树干净」—— 别人的在制品不该让这一轮变红），七个被改过的文件每一个的 SHA-256 都与
+变异前相同。
+
+### 有一条断言**取决于秒**，所以它不在契约里
+
+`[FACT]` 安全快照那条变异，除了上面六条，还有一条
+`the restore with nothing to replace left no new object on the disk` **有时也会红**。
+
+`[FACT]` 机制：安全快照的 key 是 `created_unix`（**秒**）加上内容的摘要
+（`src/cloud/backup.rs::safety_snapshot_key`）。变异之后，撤销与「还原到空处」这两步
+拍的是**同一个**仓库 —— 好的那个 —— 所以两个 key 只差那个秒。落在同一秒里，它们就共用
+一个 key，第二次上传覆盖第一次，对象数没有变长，于是那条断言**保持绿**。
+
+`[FACT]` 同一条变异，两次实测分别是 **7 条红**和 **6 条红**。
+
+`[INFERENCE]` 那条断言本身没问题：**未变异**的产品在「还原到空处」时根本不会拍安全快照，
+对象数不可能变长，它是确定性的绿。不稳定的是**变异**的红集合 ⇒ 不稳定的那条被排除在
+契约之外，而不是被当成偶发失败放过。
+
+### 这一轮改掉了静态表里的三处错字
+
+`[FACT]` 静态表里，安全快照那条变异点的七条断言中：
+
+- `the undo's safety snapshot is not the one it just restored` —— **实测是绿的**（它是
+  `[pass]` 行）；
+- 真的红、而表里没有的是 `the restore into a missing repository says there was nothing
+  to replace`；
+- 表里写的「计数那条」也不是 —— 计数断言（`the run made exactly the number of assertions
+  it is expected to make`）**没有红**。
+
+`[FACT]` 静态表里 `gitremote` 那条变异写的是「2 条红」，实测是 **3 条** —— 第三条是
+`a clone of the managed repository failed`：没有那个对象，受管仓库连 clone 都做不了。
+
+`[INFERENCE]` **条数**对得上而**内容**对不上，是这种表最容易腐烂的地方：条数是一个可以
+心算的数字，内容是一串名字。一串名字里混进一个从没红过的断言名，下次有人照着它去改脚本，
+会去改一条**不存在**的失败。
+
+### 这套判据自己先犯过一次同样的错
+
+`[FACT]` 这个脚本的第一版把标记拿去和门禁的**整段输出**比对。门禁会打印它做出的**每一条**
+断言的名字 —— 通过的也打印 —— 所以「输出里含有这个名字」会被一条 `[pass]` 行满足。
+
+`[FACT]` 它的后果是实测出来的：`cloud-safety-snapshot-after-swap` 那条变异带着标记
+`the undo's safety snapshot is not the one it just restored` 报「绿」，而那条断言**当时
+是 `[pass]`**。判据**因为错误的原因而绿** —— 正是这个脚本要消灭的失败模式本身。
+
+`[FACT]` 现在标记只与**红了的那些断言**比对，红名单是从门禁自己的失败输出里解析出来的
+（`[fail] <名字> :: <详情>`，以及自带助手的门禁那种 `FAIL: <消息>`）。门禁的收尾汇总行
+（`FAIL: 2 of 86 assertions failed`）被排除 —— 它是**汇总**，不是一条断言。
+
+### 一条诚实的说明：那条「提交对象没跟着 ref 一起到」是**故障注入**
+
+`[FACT]` git **拒绝**写一个指向不存在对象的 ref（`update-ref` 会报
+`cannot update ref ... with nonexistent object`）。所以「ref 建好了、对象没来」这个状态
+**无法通过 git 自己的 ref API 产生**。
+
+`[INFERENCE]` 因此 `gitremote-commit-object-missing` 这一条测的**不是**产品的某条路径，
+而是**门禁能不能发现**这个状态：它把服务端仓库的对象库清空，再要求门禁在
+`cat-file -t`、`fsck --connectivity-only` 与 `git clone` 上变红。写清楚这一点，比让表格
+看起来「什么都能证明」重要。
+
+### 怎么跑
+
+```text
+pwsh -NoProfile -File scripts/verify-gate-mutations.ps1 -List          # 看清单
+pwsh -NoProfile -File scripts/verify-gate-mutations.ps1 -CheckAnchors  # 只查锚点
+pwsh -NoProfile -File scripts/verify-gate-mutations.ps1                 # 跑全部
+pwsh -NoProfile -File scripts/verify-gate-mutations.ps1 -Only cloud-restore-empty-dirs
+```
+
+`[FACT]` 它需要 `cargo` 在 `PATH` 上（三个门禁要构建产品二进制），并且**会改工作树** ——
+在别人的检出上跑之前先看一眼 `git status`。它跑完会写一份 JSON 报告
+（`target-regression/gate-mutations.json`），里面有每一条变异的红名单与还原前后的 SHA-256。
 
 ## 触发器定义
 

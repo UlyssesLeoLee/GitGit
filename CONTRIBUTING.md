@@ -89,6 +89,28 @@ the object store is this repository's own, and the tests start it in-process:
 pwsh -NoProfile -File scripts/verify-s3-vault.ps1
 ```
 
+And the cloud-disk e2e, which drives the `gitgit cloud` binary against that same
+object store:
+
+```text
+pwsh -NoProfile -File scripts/verify-cloud-e2e.ps1
+```
+
+One script is **not** a hard gate, because it edits the working tree: it proves
+that the gates above still BITE, by mutating the thing a gate claims to check
+and requiring the gate to go red on the assertions that are supposed to catch
+it. It is run on purpose, not by CI:
+
+```text
+pwsh -NoProfile -File scripts/verify-gate-mutations.ps1 -List   # show the mutations
+pwsh -NoProfile -File scripts/verify-gate-mutations.ps1          # run them all
+pwsh -NoProfile -File scripts/verify-gate-mutations.ps1 -CheckAnchors
+```
+
+It restores every file it edits byte for byte and verifies the SHA-256 of the
+restored bytes, so a finished run leaves the tree exactly as it found it — and
+an interrupted one restores the file it was holding.
+
 `cargo` must be on `PATH` before any of the above. If you use `rustup`, prepend
 the toolchain's `bin` directory; a toolchain directory that lists but cannot be
 entered is a broken install, and retrying it wastes time.
