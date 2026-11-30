@@ -427,6 +427,12 @@ function Invoke-Gate {
     )
     $invocation = Get-GateInvocation -Name $Name
     $outFile = Join-Path $ScratchDir "$Tag.out.txt"
+    # `[FACT]` The previous run's output is removed first. The
+    # redirection truncates the file when the child starts, but if the
+    # child never starts, the stale file is still there - and a stale
+    # file is a red list from a previous run, which is exactly the kind
+    # of evidence that must not be mistaken for this run's.
+    Remove-Item -LiteralPath $outFile -Force -ErrorAction SilentlyContinue
     $pwsh = (Get-Command pwsh -ErrorAction SilentlyContinue).Source
     if (-not $pwsh) { throw 'pwsh not found on PATH; this script drives the gates with pwsh' }
     $started = Get-Date
@@ -485,8 +491,10 @@ function Get-RedAssertions {
             # `[FACT]` The closing summary of a gate that uses the shared
             # helpers reads "FAIL: 2 of 86 assertions failed". That is a
             # SUMMARY, not an assertion - counting it would report one
-            # more red assertion than the gate really had.
-            if ($Matches[1] -notmatch '^\d+ of \d+ assertions? failed$') {
+            # more red assertion than the gate really had. The pattern
+            # allows a trailing full stop, because a summary that gains
+            # one is still a summary.
+            if ($Matches[1] -notmatch '^\d+ of \d+ assertions? failed\.?$') {
                 $names += $Matches[1].Trim()
             }
         }
@@ -601,6 +609,8 @@ foreach ($mutation in $selected) {
         red       = $false
         named     = $false
         restored  = $false
+        rebuildOk = $true
+        baselineOk = $true
         ok        = $false
         detail    = ''
         missing   = @()
@@ -625,6 +635,18 @@ foreach ($mutation in $selected) {
             continue
         }
         Write-Host ("     baseline: GREEN ({0}s)" -f $base.Seconds)
+    }
+    # `[FACT]` A gate whose baseline was RED fails EVERY mutation that
+    # uses it, not just the first one. The baseline is cached so it is
+    # not re-run, but a cached RED baseline must not be mistaken for a
+    # GREEN one: the check below reads the verdict, not the cache.
+    if ($baseline[$gateName].ExitCode -ne 0) {
+        $record.baselineOk = $false
+        $record.detail = "the gate's baseline was RED (exit $($baseline[$gateName].ExitCode)); this mutation cannot prove anything about a gate that does not pass"
+        Write-Host ("     {0}" -f $record.detail) -ForegroundColor Red
+        $results += [pscustomobject]$record
+        $allOk = $false
+        continue
     }
 
     # ── 2. apply the mutation ──
@@ -708,6 +730,12 @@ foreach ($mutation in $selected) {
                 Write-Host '     restored the file; rebuilding the binary so the next gate sees the restored source ...'
                 $build = Invoke-ProductBuild -ScratchDir $scratch
                 if ($build.ExitCode -ne 0) {
+                    # `[FACT]` This has to FAIL the mutation, not merely
+                    # be written down: the target directory is still
+                    # holding the binary that was built from the MUTATED
+                    # source, and a report that says PASS while the
+                    # binary is the wrong one is a report that lies.
+                    $record.rebuildOk = $false
                     $record.detail = "the rebuild after the restore failed (exit $($build.ExitCode)); see $scratch\rebuild.out.txt"
                     Write-Host ("     {0}" -f $record.detail) -ForegroundColor Red
                 }
@@ -722,6 +750,21 @@ foreach ($mutation in $selected) {
         Write-Host '     the mutation never reached the file' -ForegroundColor Red
     } elseif (-not $record.restored) {
         $record.detail = "the restore was not byte-exact: sha256 before=$originalSha after=$restoredSha"
+        Write-Host ("     {0}" -f $record.detail) -ForegroundColor Red
+    } elseif (-not $record.rebuildOk) {
+        # The rebuild after the restore failed. The detail was written
+        # when it happened; it must not be overwritten by the success
+        # message below.
+        Write-Host '     the rebuild after the restore failed' -ForegroundColor Red
+    } elseif ($record.exitCode -ne 1) {
+        # `[FACT]` A gate that ran to completion and found failures exits
+        # **1**. Any other exit code is something else: a setup error (2),
+        # a gate that could not be started (64), or a process that was
+        # killed (130 and friends). A killed gate can have printed the
+        # expected failures and then died, and that is not the same
+        # thing as a gate that finished and said "these assertions are
+        # red".
+        $record.detail = "the gate exited $($record.exitCode), not 1; the expected failures may have been printed by a gate that did not finish"
         Write-Host ("     {0}" -f $record.detail) -ForegroundColor Red
     } elseif (-not $record.red) {
         $record.detail = "the gate was still GREEN after the mutation (exit $($record.exitCode)); the mutation did not reach it"
