@@ -10,6 +10,8 @@
 //! - `GET    /api/repos/{name}`
 //! - `GET    /api/repos/{name}/refs`
 //! - `GET    /api/repos/{name}/log`
+//! - `GET    /api/repos/{name}/status`   (working-tree status)
+//! - `GET    /api/repos/{name}/diff`     (`?target=&path=`)
 //! - `GET    /api/vault/keys`
 //! - `GET    /api/vault/keys/{key}`
 //! - `POST   /api/vault/keys/{key}/versions`     (body: `{value, change_note?}`)
@@ -21,6 +23,27 @@
 //! Every route except `GET /api/health` requires HTTP Basic auth,
 //! enforced as axum middleware on the sub-router
 //! ([`build_api_router`]) rather than per-handler.
+//!
+//! ## The working-tree endpoints
+//!
+//! `[FACT]` `status` and `diff` read a **working tree** — a checkout with
+//! an index and a working directory — while every other `/api/repos/*`
+//! endpoint reads the **bare** repository under the repos directory. The
+//! two are different things in different places, so the working tree is
+//! located by a server-side setting ([`crate::config::Config::worktree_root`]),
+//! never by a client-supplied path.
+//!
+//! `[FACT]` A client-supplied path would be an arbitrary-path read
+//! primitive for anyone who can authenticate, and this repository is
+//! strict about paths everywhere else ([`crate::repo::status::validate_rel_path`]
+//! rejects `..`, backslashes and drive-letter colons). So the working
+//! tree is resolved as `<worktree root>/<name>` — a direct child of a
+//! directory the operator named — and the name goes through the same
+//! validation the bare repositories go through.
+//!
+//! `[FACT]` With no working-tree root configured the endpoints answer
+//! **501** with a typed error naming the setting, not 500 and not an
+//! empty answer. See [`resolve_worktree_dir`].
 //!
 //! ## Why middleware and not per-handler
 //!
@@ -65,9 +88,10 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
-use crate::config::{validate_repo_name, Config};
+use crate::config::{validate_repo_name, Config, WORKTREE_ROOT_ENV};
 use crate::error::{GitGitError, Result as CoreResult};
 use crate::repo;
+use crate::repo::DiffTarget;
 use crate::server::auth::require_basic;
 use crate::server::http::AppState;
 use crate::server::vault_versioned::{VaultVersionDiff, VaultVersionSummary};
@@ -118,6 +142,70 @@ struct LogDto {
     sha: String,
     short_sha: String,
     subject: String,
+}
+
+/// The working-tree status of one repository.
+///
+/// `[FACT]` The shape mirrors the desktop shell's `RepoStatus`
+/// (`apps/gm-desktop/src-tauri/src/commands/repos.rs`), so a consumer
+/// that talks to both does not have to learn two vocabularies for the
+/// same data.
+#[derive(Debug, Serialize)]
+struct RepoStatusDto {
+    name: String,
+    /// Absolute path of the working tree the answer was read from.
+    ///
+    /// `[FACT]` The server picked this directory; the client cannot see
+    /// it otherwise. Naming it is what makes the answer auditable.
+    worktree: String,
+    branch: Option<String>,
+    /// Short `HEAD` sha, when the repository has a commit.
+    head: Option<String>,
+    upstream: Option<String>,
+    ahead: u32,
+    behind: u32,
+    /// `entries` is empty. A clean working tree is an answer, not an
+    /// error.
+    is_clean: bool,
+    entries: Vec<StatusEntryDto>,
+}
+
+/// One changed path in the status list.
+#[derive(Debug, Serialize)]
+struct StatusEntryDto {
+    path: String,
+    orig_path: Option<String>,
+    /// `"M"`, `"A"`, … or `null` when the column is blank.
+    index_status: Option<String>,
+    worktree_status: Option<String>,
+    staged: bool,
+    unstaged: bool,
+    untracked: bool,
+    /// `true` only when the caller asked for ignored entries, which this
+    /// surface does not — so it is always `false` today.
+    ignored: bool,
+}
+
+/// The diff text for one comparison.
+///
+/// `[FACT]` The shape mirrors the desktop shell's `RepoDiff`.
+#[derive(Debug, Serialize)]
+struct RepoDiffDto {
+    name: String,
+    /// `"staged"`, `"worktree"` or `"head"`.
+    target: String,
+    /// The repository-relative path the diff was scoped to, if any.
+    path: Option<String>,
+    /// Unified diff text, `--no-color`, bounded by
+    /// [`repo::MAX_DIFF_BYTES`].
+    text: String,
+    /// True when `text` was cut at the byte cap.
+    truncated: bool,
+    /// True when the scoped path is untracked and the text was
+    /// synthesized, because `git diff` reports nothing for such a file.
+    untracked: bool,
+    /// Number of `diff --git` headers in `text`.
+    files: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -183,6 +271,27 @@ struct DiffQuery {
     head: i32,
 }
 
+/// Query parameters of `GET /api/repos/:name/diff`.
+#[derive(Debug, Deserialize)]
+struct RepoDiffQuery {
+    /// Which comparison to answer: `staged`, `worktree` or `head`.
+    ///
+    /// `[FACT]` `worktree` is the default because it is the question a
+    /// status view asks by default — "what changed and is not staged
+    /// yet". An unknown value is refused rather than silently treated
+    /// as one of the three.
+    #[serde(default)]
+    target: Option<String>,
+    /// Repository-relative path to scope the diff to.
+    ///
+    /// `[FACT]` It is validated by the library
+    /// ([`repo::status::validate_rel_path`]), which rejects `..`,
+    /// backslashes and drive-letter colons — a git pathspec is always
+    /// `/`-separated, and a colon on Windows is a drive prefix or an
+    /// ADS separator.
+    path: Option<String>,
+}
+
 // ─── Error envelope ───────────────────────────────────────────────────────
 
 #[derive(Debug, Serialize)]
@@ -203,6 +312,24 @@ fn api_error(err: GitGitError) -> Response {
         GitGitError::InvalidRepoName(_) => (StatusCode::BAD_REQUEST, Some("invalid_repo_name")),
         GitGitError::InvalidReposDir(_) => (StatusCode::NOT_FOUND, Some("repos_dir_missing")),
         GitGitError::Unauthenticated => (StatusCode::UNAUTHORIZED, Some("unauthenticated")),
+        // `[FACT]` The working-tree endpoints have their own causes, and
+        // each one deserves its own status: a server that was never told
+        // where the checkouts live cannot serve them (501), a repository
+        // with no checkout is not there (404), a path that is a bare
+        // repository is the wrong kind of thing (409), and an unknown
+        // diff target is a bad request (400).
+        //
+        // `[FACT]` 501 rather than 500 for the first one is the whole
+        // point: 500 says "the server tried and failed", which sends
+        // the reader looking for a fault. The server did not try; this
+        // deployment does not offer the capability.
+        GitGitError::WorktreeRootNotConfigured(_, _) => (
+            StatusCode::NOT_IMPLEMENTED,
+            Some("worktree_root_not_configured"),
+        ),
+        GitGitError::WorktreeNotFound { .. } => (StatusCode::NOT_FOUND, Some("worktree_not_found")),
+        GitGitError::NotAWorkTree(_) => (StatusCode::CONFLICT, Some("not_a_work_tree")),
+        GitGitError::InvalidDiffTarget(_) => (StatusCode::BAD_REQUEST, Some("invalid_diff_target")),
         // `Http(_)` covers both "bad request payload" (e.g. empty
         // vault value) and "response build" failures. We split by
         // message content: anything mentioning "value must not" or
@@ -246,6 +373,8 @@ pub fn build_api_router(state: AppState) -> Router<AppState> {
         .route("/repos/:name", get(get_repo))
         .route("/repos/:name/refs", get(get_repo_refs))
         .route("/repos/:name/log", get(get_repo_log))
+        .route("/repos/:name/status", get(get_repo_status))
+        .route("/repos/:name/diff", get(get_repo_diff))
         .route("/vault/keys", get(list_vault_keys))
         .route(
             "/vault/keys/:key",
@@ -381,6 +510,139 @@ async fn get_repo_log(State(state): State<AppState>, Path(name): Path<String>) -
         Ok(log) => Json(log).into_response(),
         Err(resp) => resp,
     }
+}
+
+/// Locate the working tree of `name` under the configured working-tree
+/// root.
+///
+/// `[FACT]` The root is a **server-side setting**. The server manages
+/// bare repositories under the repos directory; a working tree is a
+/// checkout, and it lives somewhere else. A client cannot supply the
+/// path: an authenticated caller that could name an arbitrary directory
+/// would be able to read anything the server can read. So the name is
+/// resolved as `<worktree root>/<name>` and goes through the same
+/// validation the bare repository names go through
+/// ([`repo::resolve_worktree`]).
+///
+/// `[FACT]` Three different answers, because they are three different
+/// facts: no root configured ⇒ this deployment does not offer the
+/// capability (501, and the message names the setting); the root has no
+/// such checkout ⇒ 404; the path is a bare repository ⇒ 409, because a
+/// bare repository is a real thing that is the wrong kind of thing
+/// here.
+fn resolve_worktree_dir(config: &Config, name: &str) -> CoreResult<PathBuf> {
+    let Some(root) = config.worktree_root.as_ref() else {
+        return Err(GitGitError::WorktreeRootNotConfigured(
+            WORKTREE_ROOT_ENV,
+            "worktree-root",
+        ));
+    };
+    let dir = repo::resolve_worktree(root, name)?;
+    if !dir.is_dir() {
+        return Err(GitGitError::WorktreeNotFound {
+            name: name.to_string(),
+            root: root.display().to_string(),
+        });
+    }
+    if repo::is_bare_repo(&dir) {
+        return Err(GitGitError::NotAWorkTree(dir.display().to_string()));
+    }
+    Ok(dir)
+}
+
+/// `GET /api/repos/:name/status` — the working-tree status.
+async fn get_repo_status(State(state): State<AppState>, Path(name): Path<String>) -> Response {
+    let name = match normalize_repo_name(&name) {
+        Ok(n) => n,
+        Err(resp) => return resp,
+    };
+    let dir = match map_core(resolve_worktree_dir(&state.config, &name)) {
+        Ok(d) => d,
+        Err(resp) => return resp,
+    };
+    let status = match repo::worktree_status(&dir).await {
+        Ok(s) => s,
+        Err(e) => return api_error(e),
+    };
+    let entries = status
+        .entries
+        .iter()
+        .map(|e| StatusEntryDto {
+            path: e.path.clone(),
+            orig_path: e.orig_path.clone(),
+            index_status: e.index_status.map(|c| c.to_string()),
+            worktree_status: e.worktree_status.map(|c| c.to_string()),
+            staged: e.is_staged(),
+            unstaged: e.is_unstaged(),
+            untracked: e.untracked,
+            ignored: e.ignored,
+        })
+        .collect();
+    Json(RepoStatusDto {
+        name,
+        worktree: dir.display().to_string(),
+        branch: status.branch.clone(),
+        head: status.head.clone(),
+        upstream: status.upstream.clone(),
+        ahead: status.ahead,
+        behind: status.behind,
+        is_clean: status.is_clean,
+        entries,
+    })
+    .into_response()
+}
+
+/// `GET /api/repos/:name/diff` — the diff for one comparison.
+///
+/// `[FACT]` `?target=` picks the comparison (`staged`, `worktree` or
+/// `head`) and `?path=` scopes it to one repository-relative path. The
+/// path is validated by the library
+/// ([`repo::status::validate_rel_path`]), which rejects `..`,
+/// backslashes and drive-letter colons.
+async fn get_repo_diff(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    Query(query): Query<RepoDiffQuery>,
+) -> Response {
+    let name = match normalize_repo_name(&name) {
+        Ok(n) => n,
+        Err(resp) => return resp,
+    };
+    let dir = match map_core(resolve_worktree_dir(&state.config, &name)) {
+        Ok(d) => d,
+        Err(resp) => return resp,
+    };
+    // `[FACT]` The library owns the list of comparisons and their wire
+    // names; this layer owns the status code and the error code, so the
+    // library's error is re-typed rather than passed through.
+    let target = match query.target.as_deref() {
+        None | Some("") => DiffTarget::Worktree,
+        Some(raw) => match DiffTarget::parse(raw) {
+            Ok(t) => t,
+            Err(_) => return api_error(GitGitError::InvalidDiffTarget(raw.to_string())),
+        },
+    };
+    let payload = match repo::worktree_diff(
+        &dir,
+        target,
+        query.path.as_deref(),
+        repo::MAX_DIFF_BYTES,
+    )
+    .await
+    {
+        Ok(p) => p,
+        Err(e) => return api_error(e),
+    };
+    Json(RepoDiffDto {
+        name,
+        target: payload.target.as_str().to_string(),
+        path: payload.path.clone(),
+        text: payload.text.clone(),
+        truncated: payload.truncated,
+        untracked: payload.untracked,
+        files: payload.files,
+    })
+    .into_response()
 }
 
 async fn list_vault_keys(State(state): State<AppState>) -> Response {
@@ -1582,5 +1844,348 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), AxStatusCode::OK);
+    }
+
+    // ─── the working-tree endpoints ──────────────────────────────────────
+
+    /// Run `git` in `dir`, reporting success as a bool.
+    fn git_ok(dir: &std::path::Path, args: &[&str]) -> bool {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+
+    /// A state whose working-tree root is `root`.
+    ///
+    /// `[FACT]` The root is a server-side setting, so a test that wants
+    /// the working-tree endpoints to answer at all has to configure one —
+    /// exactly like an operator does.
+    fn app_state_with_worktree_root(label: &str, root: std::path::PathBuf) -> AppState {
+        let repos = unique_temp(label);
+        let vault_root = unique_temp(&format!("{label}-vault"));
+        let cfg = Config::new("127.0.0.1:0", repos, vault_root).with_worktree_root(root);
+        let vault = std::sync::Arc::new(FileVault::new(&cfg.vault_file_root));
+        let state = AppState::new(cfg, vault);
+        state.admin.rotate_password(TEST_PASSWORD);
+        state
+    }
+
+    /// A real checkout with one commit, one staged addition and one
+    /// untracked file, so the status answer has two different shapes in
+    /// it. `None` when `git` is not on PATH.
+    ///
+    /// `[FACT]` The branch is pinned to `main`: `git init` leaves HEAD on
+    /// whatever the machine's default is, so a test that asserted a
+    /// branch name without pinning it would be asserting the machine.
+    fn worktree_with_changes(label: &str, name: &str) -> Option<std::path::PathBuf> {
+        let root = unique_temp(label);
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        if !git_ok(&dir, &["init", "-q"]) {
+            return None;
+        }
+        if !git_ok(&dir, &["symbolic-ref", "HEAD", "refs/heads/main"]) {
+            return None;
+        }
+        // Identity is per-repo: the ambient global config may be absent.
+        if !git_ok(&dir, &["config", "user.email", "t@example.invalid"])
+            || !git_ok(&dir, &["config", "user.name", "t"])
+        {
+            return None;
+        }
+        std::fs::write(dir.join("tracked.txt"), "hello\n").unwrap();
+        if !git_ok(&dir, &["add", "."]) || !git_ok(&dir, &["commit", "-q", "-m", "first"]) {
+            return None;
+        }
+        std::fs::write(dir.join("staged.txt"), "staged\n").unwrap();
+        if !git_ok(&dir, &["add", "staged.txt"]) {
+            return None;
+        }
+        std::fs::write(dir.join("untracked.txt"), "untracked\n").unwrap();
+        Some(root)
+    }
+
+    #[tokio::test]
+    async fn status_endpoint_without_a_worktree_root_is_not_implemented() {
+        // The server was never told where the checkouts live. 501 says
+        // "this deployment does not offer the capability"; 500 would send
+        // the reader looking for a fault that is not there.
+        let (state, _repos) = app_state_with("status-no-root");
+        let app = authed(router(state));
+        let resp = app
+            .oneshot(
+                HttpRequest::builder()
+                    .method("GET")
+                    .uri("/api/repos/demo/status")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), AxStatusCode::NOT_IMPLEMENTED);
+        let body = to_bytes(resp.into_body(), 4096).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["code"], "worktree_root_not_configured");
+        // The message names the knob to turn.
+        assert!(
+            v["error"]
+                .as_str()
+                .unwrap()
+                .contains("GITGIT_WORKTREE_ROOT"),
+            "the error must name the setting: {}",
+            v["error"]
+        );
+    }
+
+    #[tokio::test]
+    async fn status_endpoint_without_a_checkout_is_not_found() {
+        let root = unique_temp("status-missing-checkout");
+        std::fs::create_dir_all(&root).unwrap();
+        let state = app_state_with_worktree_root("status-missing-checkout", root);
+        let app = authed(router(state));
+        let resp = app
+            .oneshot(
+                HttpRequest::builder()
+                    .method("GET")
+                    .uri("/api/repos/demo/status")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), AxStatusCode::NOT_FOUND);
+        let body = to_bytes(resp.into_body(), 4096).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["code"], "worktree_not_found");
+    }
+
+    #[tokio::test]
+    async fn status_endpoint_on_a_bare_repository_is_a_conflict() {
+        // A bare repository is a real thing at that path and the wrong
+        // kind of thing for this endpoint: `git status` cannot run there.
+        let root = unique_temp("status-bare");
+        let bare = root.join("demo");
+        std::fs::create_dir_all(&bare).unwrap();
+        assert!(git_ok(&bare, &["init", "--bare", "-q"]));
+        let state = app_state_with_worktree_root("status-bare", root);
+        let app = authed(router(state));
+        let resp = app
+            .oneshot(
+                HttpRequest::builder()
+                    .method("GET")
+                    .uri("/api/repos/demo/status")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), AxStatusCode::CONFLICT);
+        let body = to_bytes(resp.into_body(), 4096).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["code"], "not_a_work_tree");
+    }
+
+    #[tokio::test]
+    async fn status_endpoint_reports_the_working_tree() {
+        let Some(root) = worktree_with_changes("status-ok", "demo") else {
+            return; // git is not on PATH on this machine
+        };
+        let state = app_state_with_worktree_root("status-ok", root);
+        let app = authed(router(state));
+        let resp = app
+            .oneshot(
+                HttpRequest::builder()
+                    .method("GET")
+                    .uri("/api/repos/demo/status")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), AxStatusCode::OK);
+        let body = to_bytes(resp.into_body(), 32768).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["name"], "demo");
+        assert_eq!(v["branch"], "main");
+        assert_eq!(v["is_clean"], false);
+        assert!(v["worktree"].as_str().unwrap().ends_with("demo"));
+        let entries = v["entries"].as_array().unwrap();
+        // One staged addition and one untracked file.
+        assert_eq!(entries.len(), 2, "entries were {}", v["entries"]);
+        let staged = entries
+            .iter()
+            .find(|e| e["path"] == "staged.txt")
+            .expect("the staged file must be listed");
+        assert_eq!(staged["staged"], true);
+        assert_eq!(staged["untracked"], false);
+        assert_eq!(staged["index_status"], "A");
+        let untracked = entries
+            .iter()
+            .find(|e| e["path"] == "untracked.txt")
+            .expect("the untracked file must be listed");
+        assert_eq!(untracked["untracked"], true);
+        assert_eq!(untracked["staged"], false);
+    }
+
+    #[tokio::test]
+    async fn status_endpoint_requires_authentication() {
+        // The working-tree endpoints are under `/api/*`, so they are
+        // behind the same middleware as every other endpoint. A test
+        // that used the authed router would pass even if the route had
+        // been mounted outside the protected sub-router.
+        let (state, _repos) = app_state_with("status-auth");
+        let app = raw_router(state);
+        let resp = app
+            .oneshot(
+                HttpRequest::builder()
+                    .method("GET")
+                    .uri("/api/repos/demo/status")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), AxStatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn status_endpoint_rejects_a_traversal_name() {
+        let (state, _repos) = app_state_with("status-traversal");
+        let app = authed(router(state));
+        let resp = app
+            .oneshot(
+                HttpRequest::builder()
+                    .method("GET")
+                    .uri("/api/repos/..%2Fescape/status")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            resp.status().is_client_error(),
+            "a traversal must not be served: {}",
+            resp.status()
+        );
+    }
+
+    #[tokio::test]
+    async fn diff_endpoint_reports_the_diff() {
+        let Some(root) = worktree_with_changes("diff-ok", "demo") else {
+            return; // git is not on PATH on this machine
+        };
+        let state = app_state_with_worktree_root("diff-ok", root);
+        let app = authed(router(state));
+        let resp = app
+            .oneshot(
+                HttpRequest::builder()
+                    .method("GET")
+                    .uri("/api/repos/demo/diff?target=staged")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), AxStatusCode::OK);
+        let body = to_bytes(resp.into_body(), 65536).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["name"], "demo");
+        assert_eq!(v["target"], "staged");
+        assert_eq!(v["files"], 1);
+        assert_eq!(v["truncated"], false);
+        let text = v["text"].as_str().unwrap();
+        assert!(text.contains("staged.txt"), "the diff text was: {text}");
+    }
+
+    #[tokio::test]
+    async fn diff_endpoint_defaults_to_the_worktree_comparison() {
+        let Some(root) = worktree_with_changes("diff-default", "demo") else {
+            return; // git is not on PATH on this machine
+        };
+        let state = app_state_with_worktree_root("diff-default", root);
+        let app = authed(router(state));
+        let resp = app
+            .oneshot(
+                HttpRequest::builder()
+                    .method("GET")
+                    .uri("/api/repos/demo/diff")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), AxStatusCode::OK);
+        let body = to_bytes(resp.into_body(), 65536).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["target"], "worktree");
+    }
+
+    #[tokio::test]
+    async fn diff_endpoint_refuses_an_unknown_target() {
+        let Some(root) = worktree_with_changes("diff-bad-target", "demo") else {
+            return; // git is not on PATH on this machine
+        };
+        let state = app_state_with_worktree_root("diff-bad-target", root);
+        let app = authed(router(state));
+        let resp = app
+            .oneshot(
+                HttpRequest::builder()
+                    .method("GET")
+                    .uri("/api/repos/demo/diff?target=bogus")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        // An unknown target is a bad request, never a silent fallback to
+        // one of the three known comparisons.
+        assert_eq!(resp.status(), AxStatusCode::BAD_REQUEST);
+        let body = to_bytes(resp.into_body(), 4096).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["code"], "invalid_diff_target");
+    }
+
+    #[tokio::test]
+    async fn diff_endpoint_rejects_a_traversal_path() {
+        let Some(root) = worktree_with_changes("diff-traversal", "demo") else {
+            return; // git is not on PATH on this machine
+        };
+        let state = app_state_with_worktree_root("diff-traversal", root);
+        let app = authed(router(state));
+        let resp = app
+            .oneshot(
+                HttpRequest::builder()
+                    .method("GET")
+                    .uri("/api/repos/demo/diff?path=..%2F..%2Fetc%2Fpasswd")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            resp.status().is_client_error(),
+            "a traversal path must not be served: {}",
+            resp.status()
+        );
+    }
+
+    #[tokio::test]
+    async fn diff_endpoint_requires_authentication() {
+        let (state, _repos) = app_state_with("diff-auth");
+        let app = raw_router(state);
+        let resp = app
+            .oneshot(
+                HttpRequest::builder()
+                    .method("GET")
+                    .uri("/api/repos/demo/diff")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), AxStatusCode::UNAUTHORIZED);
     }
 }

@@ -195,6 +195,19 @@ pub const ADMIN_PASS_ENV: &str = "GITGIT_ADMIN_PASS";
 /// on startup instead of ignoring it.
 pub const ADMIN_PASSWORD_VAULT_KEY: &str = "gitgit.password";
 
+/// Environment variable naming the root directory under which working
+/// trees (checkouts) live.
+///
+/// `[FACT]` The server manages **bare** repositories under
+/// [`Config::repos_dir`] (`<dir>/<name>.git/`). A working tree is a
+/// different thing: a checkout with an index and a working directory,
+/// which is what `git status` and `git diff` read. The two live in
+/// different places, so the working-tree root is its own setting.
+///
+/// `[FACT]` There is **no default** for it, deliberately: see
+/// [`Config::worktree_root`].
+pub const WORKTREE_ROOT_ENV: &str = "GITGIT_WORKTREE_ROOT";
+
 /// `true` iff a `--bind` value names a loopback interface.
 ///
 /// Used by the startup exposure policy: a non-loopback bind with a
@@ -236,6 +249,21 @@ pub struct Config {
     pub vault_file_root: PathBuf,
     /// Which credential-vault backend to use.
     pub vault_backend: VaultBackend,
+    /// Root directory under which working trees (checkouts) live.
+    ///
+    /// `[FACT]` `None` means **"not configured"**, and it is not the
+    /// same as "the root is the current directory" or "the root is the
+    /// parent of the repos directory". The server manages bare
+    /// repositories; a working tree is a checkout, and the server is
+    /// told where those are.
+    ///
+    /// `[FACT]` The HTTP `status` and `diff` endpoints answer from this
+    /// setting and from nothing else. A client cannot supply the path:
+    /// an authenticated caller that could name an arbitrary directory
+    /// would be able to read any file the server can read. The
+    /// alternative to configuring this is not a default — it is a typed
+    /// error that says which knob to turn.
+    pub worktree_root: Option<PathBuf>,
     /// Settings for the `s3` backend.
     ///
     /// `[FACT]` This is the existing [`S3VaultConfig`] struct, not a
@@ -272,6 +300,7 @@ impl std::fmt::Debug for Config {
             .field("repos_dir", &self.repos_dir)
             .field("vault_file_root", &self.vault_file_root)
             .field("vault_backend", &self.vault_backend)
+            .field("worktree_root", &self.worktree_root)
             .field("s3_endpoint", &self.s3_vault.endpoint)
             .field("s3_bucket", &self.s3_vault.bucket)
             .field("s3_region", &self.s3_vault.region)
@@ -295,6 +324,8 @@ impl Config {
             repos_dir: repos_dir.into(),
             vault_file_root: vault_file_root.into(),
             vault_backend: VaultBackend::default(),
+            // No default working-tree root: see `Config::worktree_root`.
+            worktree_root: None,
             s3_vault: S3VaultConfig {
                 endpoint: DEFAULT_S3_ENDPOINT.to_string(),
                 bucket: DEFAULT_S3_BUCKET.to_string(),
@@ -309,6 +340,18 @@ impl Config {
                 secret_key: String::new(),
             },
         }
+    }
+
+    /// Set the working-tree root and return the configuration.
+    ///
+    /// `[FACT]` A builder rather than a public field assignment because
+    /// the setting is meaningful in exactly one place: the caller that
+    /// knows where the checkouts are. `Option<PathBuf>` stays the
+    /// in-memory shape, so "not configured" is still representable and
+    /// still distinguishable from "configured to the current directory".
+    pub fn with_worktree_root(mut self, root: PathBuf) -> Self {
+        self.worktree_root = Some(root);
+        self
     }
 
     /// The S3 vault configuration, or an error if it is incomplete.

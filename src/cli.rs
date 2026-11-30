@@ -34,6 +34,23 @@ pub struct Cli {
     #[arg(long, global = true, default_value = DEFAULT_VAULT_FILE_ROOT)]
     pub vault_file_root: PathBuf,
 
+    /// Root directory under which working trees (checkouts) live.
+    ///
+    /// Env override: `GITGIT_WORKTREE_ROOT`, applied in `build_config`
+    /// for the same reason as the vault root: the `env` feature is not
+    /// enabled on the clap dependency, and the flag has to win over the
+    /// variable when both are given.
+    ///
+    /// It has **no default**. The server manages bare repositories under
+    /// `--repos-dir`; the checkouts are somewhere else, and the HTTP
+    /// `status` and `diff` endpoints read them. A server that guessed
+    /// where the checkouts live would answer "clean" for a repository
+    /// whose working tree it never looked at — so with nothing
+    /// configured, those two endpoints answer with a typed error that
+    /// names this flag and the environment variable.
+    #[arg(long, global = true, value_name = "DIR")]
+    pub worktree_root: Option<PathBuf>,
+
     /// Which credential-vault backend to use: `file` (default) or `s3`.
     ///
     /// Env override: `GITGIT_VAULT_BACKEND`, applied in `build_config`
