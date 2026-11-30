@@ -672,17 +672,20 @@ git 还能不能用**：
 | `s3vault-wrong-digest` | `scripts/verify-s3-vault.ps1`：换掉期望的摘要与字节数 | 2 条 | 2 |
 | `gitremote-commit-object-missing` | `scripts/verify-gitremote-e2e.ps1`：把服务端仓库的对象库清空 | 3 条 | 3 |
 
-### 实测（2026-11-29，本机一轮约 140 秒）
+### 实测（2026-11-29，本机一轮 135–353 秒，取决于机器上有没有别的仓在编译）
 
-| id | 门禁 | 基线 | 红了 | 点名的断言 | 还原 |
+| id | 门禁 | 基线 | 点名的断言 | 红的条数 | 还原 |
 | --- | --- | --- | --- | --- | --- |
-| `cloud-restore-empty-dirs` | cloud | 绿 | 2 | 2 / 2 | 逐字节一致（SHA-256 相同） |
-| `cloud-safety-snapshot-after-swap` | cloud | 绿 | 6 | 6 / 6 | 逐字节一致 |
-| `gitai-one-fewer-secret` | gitai | 绿 | 1 | 1 / 1 | 逐字节一致 |
-| `gitai-diff-line-renamed` | gitai | 绿 | 1 | 1 / 1 | 逐字节一致 |
-| `s3vault-unfiltered-listing` | s3vault | 绿 | 1 | 1 / 1 | 逐字节一致 |
-| `s3vault-wrong-digest` | s3vault | 绿 | 2 | 2 / 2 | 逐字节一致 |
-| `gitremote-commit-object-missing` | gitremote | 绿 | 3 | 3 / 3 | 逐字节一致 |
+| `cloud-restore-empty-dirs` | cloud | 绿 | 2 / 2 | 2 | 逐字节一致（SHA-256 相同） |
+| `cloud-safety-snapshot-after-swap` | cloud | 绿 | 6 / 6 | 6 或 7（另有一条**取决于秒**，见下） | 逐字节一致 |
+| `gitai-one-fewer-secret` | gitai | 绿 | 1 / 1 | 1 | 逐字节一致 |
+| `gitai-diff-line-renamed` | gitai | 绿 | 1 / 1 | 1 | 逐字节一致 |
+| `s3vault-unfiltered-listing` | s3vault | 绿 | 1 / 1 | 1 | 逐字节一致 |
+| `s3vault-wrong-digest` | s3vault | 绿 | 2 / 2 | 2 | 逐字节一致 |
+| `gitremote-commit-object-missing` | gitremote | 绿 | 3 / 3 | 3 | 逐字节一致 |
+
+`[FACT]` 「点名的断言」那一列是**契约**：每一次运行，那几条必须**红**。「红的条数」是那一次
+运行里实际变红的总数 —— 它可以比契约多，因为一条变异常常会带出别的断言。
 
 `[FACT]` 跑完之后工作树与开跑之前**逐行相同**（`git status --porcelain` 前后对比，不是
 「工作树干净」—— 别人的在制品不该让这一轮变红），七个被改过的文件每一个的 SHA-256 都与
