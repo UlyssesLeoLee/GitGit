@@ -344,11 +344,12 @@ impl Config {
 
     /// Set the working-tree root and return the configuration.
     ///
-    /// `[FACT]` A builder rather than a public field assignment because
-    /// the setting is meaningful in exactly one place: the caller that
-    /// knows where the checkouts are. `Option<PathBuf>` stays the
-    /// in-memory shape, so "not configured" is still representable and
-    /// still distinguishable from "configured to the current directory".
+    /// `[FACT]` A builder because the setting is meaningful in exactly
+    /// one place: the caller that knows where the checkouts are. The
+    /// field stays public, because the configuration is assembled in one
+    /// place too; `Option<PathBuf>` is the in-memory shape either way,
+    /// so "not configured" stays representable and stays distinguishable
+    /// from "configured to the current directory".
     pub fn with_worktree_root(mut self, root: PathBuf) -> Self {
         self.worktree_root = Some(root);
         self

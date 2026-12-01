@@ -146,10 +146,13 @@ struct LogDto {
 
 /// The working-tree status of one repository.
 ///
-/// `[FACT]` The shape mirrors the desktop shell's `RepoStatus`
-/// (`apps/gm-desktop/src-tauri/src/commands/repos.rs`), so a consumer
-/// that talks to both does not have to learn two vocabularies for the
-/// same data.
+/// `[FACT]` The shape is a **superset** of the desktop shell's
+/// `RepoStatus` (`apps/gm-desktop/src-tauri/src/commands/repos.rs`):
+/// everything the shell reports is here, plus the repository's name and
+/// the working tree the answer was read from - the shell's caller
+/// supplies the tree itself, so it has no need to be told which one was
+/// used. A consumer that talks to both does not have to learn two
+/// vocabularies for the same data.
 #[derive(Debug, Serialize)]
 struct RepoStatusDto {
     name: String,
@@ -188,7 +191,9 @@ struct StatusEntryDto {
 
 /// The diff text for one comparison.
 ///
-/// `[FACT]` The shape mirrors the desktop shell's `RepoDiff`.
+/// `[FACT]` The shape is a **superset** of the desktop shell's
+/// `RepoDiff`: the shell's caller supplies the working tree, so it has
+/// no need to be told which one was read.
 #[derive(Debug, Serialize)]
 struct RepoDiffDto {
     name: String,
@@ -330,6 +335,7 @@ fn api_error(err: GitGitError) -> Response {
         GitGitError::WorktreeNotFound { .. } => (StatusCode::NOT_FOUND, Some("worktree_not_found")),
         GitGitError::NotAWorkTree(_) => (StatusCode::CONFLICT, Some("not_a_work_tree")),
         GitGitError::InvalidDiffTarget(_) => (StatusCode::BAD_REQUEST, Some("invalid_diff_target")),
+        GitGitError::InvalidDiffPath(_) => (StatusCode::BAD_REQUEST, Some("invalid_diff_path")),
         // `Http(_)` covers both "bad request payload" (e.g. empty
         // vault value) and "response build" failures. We split by
         // message content: anything mentioning "value must not" or
@@ -530,7 +536,7 @@ async fn get_repo_log(State(state): State<AppState>, Path(name): Path<String>) -
 /// such checkout ⇒ 404; the path is a bare repository ⇒ 409, because a
 /// bare repository is a real thing that is the wrong kind of thing
 /// here.
-fn resolve_worktree_dir(config: &Config, name: &str) -> CoreResult<PathBuf> {
+async fn resolve_worktree_dir(config: &Config, name: &str) -> CoreResult<PathBuf> {
     let Some(root) = config.worktree_root.as_ref() else {
         return Err(GitGitError::WorktreeRootNotConfigured(
             WORKTREE_ROOT_ENV,
@@ -547,6 +553,14 @@ fn resolve_worktree_dir(config: &Config, name: &str) -> CoreResult<PathBuf> {
     if repo::is_bare_repo(&dir) {
         return Err(GitGitError::NotAWorkTree(dir.display().to_string()));
     }
+    // `[FACT]` A directory that is not a repository AT ALL is the same
+    // kind of wrong thing: `git status` cannot run there either. Without
+    // this check the failure arrives as git's own exit 128 with its raw
+    // stderr, and the HTTP layer has no answer for that - it became a
+    // 500 with git's words in the body.
+    if repo::status::ensure_work_tree(&dir).await.is_err() {
+        return Err(GitGitError::NotAWorkTree(dir.display().to_string()));
+    }
     Ok(dir)
 }
 
@@ -556,7 +570,7 @@ async fn get_repo_status(State(state): State<AppState>, Path(name): Path<String>
         Ok(n) => n,
         Err(resp) => return resp,
     };
-    let dir = match map_core(resolve_worktree_dir(&state.config, &name)) {
+    let dir = match map_core(resolve_worktree_dir(&state.config, &name).await) {
         Ok(d) => d,
         Err(resp) => return resp,
     };
@@ -608,7 +622,7 @@ async fn get_repo_diff(
         Ok(n) => n,
         Err(resp) => return resp,
     };
-    let dir = match map_core(resolve_worktree_dir(&state.config, &name)) {
+    let dir = match map_core(resolve_worktree_dir(&state.config, &name).await) {
         Ok(d) => d,
         Err(resp) => return resp,
     };
@@ -622,6 +636,17 @@ async fn get_repo_diff(
             Err(_) => return api_error(GitGitError::InvalidDiffTarget(raw.to_string())),
         },
     };
+    // `[FACT]` An empty `?path=` is a bad request, not a server error.
+    // The library refuses it too, but it refuses it with a generic
+    // message that the HTTP layer cannot map to a 4xx - so it answered
+    // 500 with no error code at all.
+    if let Some(p) = query.path.as_deref() {
+        if p.trim().is_empty() {
+            return api_error(GitGitError::InvalidDiffPath(
+                "the path must not be empty".to_string(),
+            ));
+        }
+    }
     let payload = match repo::worktree_diff(
         &dir,
         target,
@@ -1566,6 +1591,8 @@ mod tests {
         ("GET", "/api/repos/alpha"),
         ("GET", "/api/repos/alpha/refs"),
         ("GET", "/api/repos/alpha/log"),
+        ("GET", "/api/repos/alpha/status"),
+        ("GET", "/api/repos/alpha/diff"),
         ("GET", "/api/vault/keys"),
         ("GET", "/api/vault/keys/openai"),
         ("DELETE", "/api/vault/keys/openai"),
@@ -2187,5 +2214,56 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), AxStatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn diff_endpoint_refuses_an_empty_path() {
+        let Some(root) = worktree_with_changes("diff-empty-path", "demo") else {
+            return; // git is not on PATH on this machine
+        };
+        let state = app_state_with_worktree_root("diff-empty-path", root);
+        let app = authed(router(state));
+        let resp = app
+            .oneshot(
+                HttpRequest::builder()
+                    .method("GET")
+                    .uri("/api/repos/demo/diff?path=")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        // An empty path is a bad request, not a server error.
+        assert_eq!(resp.status(), AxStatusCode::BAD_REQUEST);
+        let body = to_bytes(resp.into_body(), 4096).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["code"], "invalid_diff_path");
+    }
+
+    #[tokio::test]
+    async fn status_endpoint_on_a_directory_that_is_not_a_repository_is_a_conflict() {
+        // A plain directory under the worktree root: `git status` cannot
+        // run there either. The failure used to arrive as git's own exit
+        // 128 with its raw stderr, and the HTTP layer had no answer for
+        // that - so it became a 500 with git's words in the body.
+        let root = unique_temp("status-not-a-repo");
+        let dir = root.join("demo");
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = app_state_with_worktree_root("status-not-a-repo", root);
+        let app = authed(router(state));
+        let resp = app
+            .oneshot(
+                HttpRequest::builder()
+                    .method("GET")
+                    .uri("/api/repos/demo/status")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), AxStatusCode::CONFLICT);
+        let body = to_bytes(resp.into_body(), 4096).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["code"], "not_a_work_tree");
     }
 }

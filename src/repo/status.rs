@@ -37,6 +37,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
 use crate::config::validate_repo_name;
@@ -481,6 +482,161 @@ async fn git_output(workdir: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// Run `git` and read at most `max_bytes` of stdout, then stop the child.
+///
+/// `[FACT]` The cap is enforced WHILE the output is read, not after:
+/// [`Command::output`] buffers the whole stream, so a repository with a
+/// huge diff would be materialised in memory before any cap was
+/// applied. This path is reachable from an authenticated HTTP request,
+/// so "the client only gets 256 KiB" is not the same thing as "the
+/// server never holds more than 256 KiB".
+///
+/// `[FACT]` Returns the text, whether it was cut, and how many bytes
+/// were read from the pipe. The third value is what makes the
+/// difference between "git produced this much" and "we kept this much"
+/// observable - and it is what a test can assert on. The bytes read are
+/// at most `max_bytes + 1`: the extra byte is what distinguishes "the
+/// output ended exactly at the cap" from "there was more".
+///
+/// `[FACT]` `accept` lists the exit codes that count as success.
+/// `git diff --no-index` exits 1 when the two paths differ, which is
+/// the normal case for an untracked file against an empty one.
+async fn git_output_capped(
+    workdir: &Path,
+    args: &[&str],
+    max_bytes: usize,
+    accept: &[i32],
+) -> Result<(String, bool, usize)> {
+    let mut cmd = Command::new("git");
+    cmd.arg("-c").arg("core.quotePath=false");
+    cmd.args(args);
+    cmd.current_dir(workdir);
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        use std::os::windows::process::CommandExt;
+        cmd.as_std_mut().creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let rendered = format!("git {}", args.join(" "));
+    let mut child = cmd.spawn().map_err(|source| GitGitError::GitSubprocess {
+        cmd: rendered.clone(),
+        source,
+    })?;
+
+    let Some(mut stdout) = child.stdout.take() else {
+        return Err(GitGitError::Http("git produced no stdout pipe".to_string()));
+    };
+    let Some(mut stderr) = child.stderr.take() else {
+        return Err(GitGitError::Http("git produced no stderr pipe".to_string()));
+    };
+    // `[FACT]` stderr is drained concurrently: a child that fills the
+    // stderr pipe blocks, and a blocked child never closes stdout.
+    let stderr_task = tokio::spawn(async move {
+        let mut buf = String::new();
+        let _ = stderr.read_to_string(&mut buf).await;
+        buf
+    });
+
+    let mut kept: Vec<u8> = Vec::with_capacity(max_bytes.min(64 * 1024));
+    let mut chunk = [0u8; 8192];
+    let mut truncated = false;
+    let mut bytes_read = 0usize;
+    loop {
+        let room = max_bytes.saturating_sub(kept.len());
+        let want = (room + 1).min(chunk.len());
+        let n = match stdout.read(&mut chunk[..want]).await {
+            Ok(n) => n,
+            Err(source) => {
+                let _ = child.kill().await;
+                return Err(GitGitError::GitSubprocess {
+                    cmd: rendered.clone(),
+                    source,
+                });
+            }
+        };
+        if n == 0 {
+            break;
+        }
+        bytes_read += n;
+        if n > room {
+            kept.extend_from_slice(&chunk[..room]);
+            truncated = true;
+            break;
+        }
+        kept.extend_from_slice(&chunk[..n]);
+    }
+
+    if truncated {
+        // The child is still writing into a pipe nobody reads; it would
+        // block there forever.
+        let _ = child.kill().await;
+    }
+    let status = child
+        .wait()
+        .await
+        .map_err(|source| GitGitError::GitSubprocess {
+            cmd: rendered.clone(),
+            source,
+        })?;
+    let stderr_text = stderr_task.await.unwrap_or_default();
+    if !truncated {
+        let code = status.code().unwrap_or(-1);
+        if !accept.contains(&code) {
+            return Err(GitGitError::GitExit {
+                cmd: rendered,
+                status: code,
+                stderr: stderr_text.trim().to_string(),
+            });
+        }
+    }
+
+    // Cut on a character boundary: the cap is in BYTES and a diff is
+    // mostly text, so a blind cut can land in the middle of a character.
+    let end = kept.len().min(max_bytes);
+    let slice = &kept[..end];
+    let text = match std::str::from_utf8(slice) {
+        Ok(s) => s.to_string(),
+        Err(e) => String::from_utf8_lossy(&slice[..e.valid_up_to()]).into_owned(),
+    };
+    Ok((text, truncated, bytes_read))
+}
+
+/// The commit to compare against for [`DiffTarget::Head`].
+///
+/// `[FACT]` A repository with no commit yet has no `HEAD` to compare
+/// against, and `git diff HEAD` exits 128 there - so asking for the
+/// `head` comparison of a freshly initialised checkout failed with
+/// git's own error. Git's own answer for "everything that is not
+/// committed" on such a branch is the EMPTY TREE: every file in the
+/// working tree is new.
+///
+/// `[FACT]` The empty tree's id is ASKED FOR rather than hard-coded,
+/// because the id depends on the repository's hash algorithm.
+async fn head_or_empty_tree(workdir: &Path) -> Result<String> {
+    match git_output(workdir, &["rev-parse", "--verify", "HEAD"]).await {
+        Ok(out) => {
+            let sha = out.trim().to_string();
+            if !sha.is_empty() {
+                return Ok(sha);
+            }
+        }
+        // An unborn HEAD: `rev-parse --verify HEAD` exits 1.
+        Err(_) => {}
+    }
+    let empty = git_output(workdir, &["hash-object", "-t", "tree", "--stdin"]).await?;
+    let sha = empty.trim().to_string();
+    if sha.is_empty() {
+        return Err(GitGitError::Http(
+            "git did not report the empty tree's id".to_string(),
+        ));
+    }
+    Ok(sha)
+}
+
 /// Confirm `workdir` is inside a git work tree.
 ///
 /// A bare repository fails here with git's own
@@ -549,15 +705,29 @@ pub async fn worktree_diff(
         untracked = is_untracked(workdir, rel).await?;
     }
 
-    let raw = if untracked {
+    // `[FACT]` The base of the `head` comparison is resolved BEFORE the
+    // argv is built: on a repository with no commit yet the base is the
+    // EMPTY TREE, because `git diff HEAD` cannot resolve HEAD there and
+    // the whole comparison failed with git's own error.
+    let head_base = if matches!(target, DiffTarget::Head) {
+        Some(head_or_empty_tree(workdir).await?)
+    } else {
+        None
+    };
+
+    let (raw, read_truncated) = if untracked {
         let rel = scoped.unwrap_or_default();
-        untracked_diff_text(workdir, rel).await?
+        untracked_diff_text(workdir, rel, max_bytes).await?
     } else {
         let mut args: Vec<&str> = vec!["diff", "--no-color", "--no-ext-diff", "--no-textconv"];
         match target {
             DiffTarget::Staged => args.push("--cached"),
             DiffTarget::Worktree => {}
-            DiffTarget::Head => args.push("HEAD"),
+            DiffTarget::Head => {
+                if let Some(base) = head_base.as_deref() {
+                    args.push(base);
+                }
+            }
         }
         if let Some(rel) = scoped {
             // `--` ends option parsing, so a path named like a flag
@@ -565,16 +735,20 @@ pub async fn worktree_diff(
             args.push("--");
             args.push(rel);
         }
-        git_output(workdir, &args).await?
+        let (text, truncated, _read) = git_output_capped(workdir, &args, max_bytes, &[0]).await?;
+        (text, truncated)
     };
 
-    let (text, truncated) = truncate_bytes(&raw, max_bytes);
-    let files = raw.lines().filter(|l| l.starts_with("diff --git")).count();
+    let (text, cut) = truncate_bytes(&raw, max_bytes);
+    // `[FACT]` `files` counts the headers in the text that is KEPT, so a
+    // truncated diff reports a lower bound instead of a number the client
+    // cannot check against the text it was given.
+    let files = text.lines().filter(|l| l.starts_with("diff --git")).count();
     Ok(DiffPayload {
         target,
         path: scoped.map(str::to_string),
         text,
-        truncated,
+        truncated: read_truncated || cut,
         untracked,
         files,
     })
@@ -634,51 +808,37 @@ fn empty_temp_file() -> Result<PathBuf> {
 /// the header is rebuilt: an untracked path has no `HEAD` version and no
 /// index entry, which is exactly git's "new file" case. The `index` line
 /// and the hunks are git's own output, untouched.
-async fn untracked_diff_text(workdir: &Path, rel: &str) -> Result<String> {
+async fn untracked_diff_text(
+    workdir: &Path,
+    rel: &str,
+    max_bytes: usize,
+) -> Result<(String, bool)> {
     let empty = empty_temp_file()?;
+    let empty_arg = empty.to_string_lossy().into_owned();
 
-    let mut cmd = Command::new("git");
-    cmd.arg("diff")
-        .arg("--no-color")
-        .arg("--no-ext-diff")
-        .arg("--no-textconv")
-        .arg("--no-index")
-        .arg("--")
-        .arg(&empty)
-        .arg(rel);
-    cmd.current_dir(workdir);
-    #[cfg(windows)]
-    {
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        use std::os::windows::process::CommandExt;
-        cmd.as_std_mut().creation_flags(CREATE_NO_WINDOW);
-    }
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    let rendered = format!("git diff --no-index -- {rel}");
-    let out = cmd
-        .output()
-        .await
-        .map_err(|source| GitGitError::GitSubprocess {
-            cmd: rendered.clone(),
-            source,
-        })?;
+    let outcome = git_output_capped(
+        workdir,
+        &[
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-index",
+            "--",
+            &empty_arg,
+            rel,
+        ],
+        max_bytes,
+        // `--no-index` exits 1 when the two paths differ, which is the
+        // normal case for an untracked file against an empty one.
+        &[0, 1],
+    )
+    .await;
     // Best-effort cleanup; the temp file is ours and is not worth keeping.
     let _ = std::fs::remove_file(&empty);
 
-    // `--no-index` exits 1 when the two paths differ, which is the normal
-    // case for an untracked file against an empty one.
-    if !matches!(out.status.code(), Some(0) | Some(1)) {
-        return Err(GitGitError::GitExit {
-            cmd: rendered,
-            status: out.status.code().unwrap_or(-1),
-            stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
-        });
-    }
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    Ok(retarget_as_new_file(&text, rel))
+    let (text, truncated, _read) = outcome?;
+    Ok((retarget_as_new_file(&text, rel), truncated))
 }
 
 /// Rewrite the `--no-index` header into git's new-file header.
@@ -1194,5 +1354,75 @@ mod tests {
         .await
         .unwrap_err();
         assert!(format!("{err}").contains(".."), "got: {err}");
+    }
+
+    /// A repository with no commit yet: its HEAD is unborn.
+    fn repo_without_commit(label: &str) -> Option<PathBuf> {
+        let dir = unique_temp(label);
+        if !git_ok(&dir, &["init", "-q"]) {
+            return None;
+        }
+        if !git_ok(&dir, &["config", "user.email", "t@example.invalid"])
+            || !git_ok(&dir, &["config", "user.name", "t"])
+        {
+            return None;
+        }
+        std::fs::write(dir.join("a.txt"), "hello\n").unwrap();
+        if !git_ok(&dir, &["add", "."]) {
+            return None;
+        }
+        Some(dir)
+    }
+
+    #[tokio::test]
+    async fn the_head_comparison_works_before_the_first_commit() {
+        // `[FACT]` `git diff HEAD` exits 128 on an unborn HEAD, so the
+        // `head` comparison of a freshly initialised checkout used to
+        // fail outright with git's own error. The base is the EMPTY
+        // TREE instead, which is git's own answer for "everything that
+        // is not committed" on such a branch.
+        let Some(dir) = repo_without_commit("unborn") else {
+            return;
+        };
+        let payload = worktree_diff(&dir, DiffTarget::Head, None, MAX_DIFF_BYTES)
+            .await
+            .unwrap();
+        assert!(!payload.truncated);
+        assert!(
+            payload.text.contains("a.txt"),
+            "the diff text was: {}",
+            payload.text
+        );
+    }
+
+    #[tokio::test]
+    async fn the_diff_cap_is_enforced_while_the_output_is_read() {
+        // `[FACT]` The cap used to be applied AFTER the whole output had
+        // been buffered in memory, so a repository with a huge diff was
+        // materialised in full before anything was cut - and this path
+        // is reachable from an authenticated HTTP request. The number of
+        // bytes read from the pipe is what tells the two apart: it must
+        // not exceed the cap by more than the one byte that proves there
+        // was more.
+        let Some(dir) = repo_with_commit("cap") else {
+            return;
+        };
+        let big = "x".repeat(2 * 1024 * 1024);
+        std::fs::write(dir.join("big.txt"), &big).unwrap();
+        assert!(git_ok(&dir, &["add", "."]));
+        assert!(git_ok(&dir, &["commit", "-q", "-m", "big"]));
+        std::fs::write(dir.join("big.txt"), big.replace('x', "y")).unwrap();
+
+        let cap = 64 * 1024;
+        let (text, truncated, bytes_read) =
+            git_output_capped(&dir, &["diff", "--no-color"], cap, &[0])
+                .await
+                .unwrap();
+        assert!(truncated);
+        assert!(text.len() <= cap);
+        assert!(
+            bytes_read <= cap + 1,
+            "the pipe was drained past the cap: {bytes_read} bytes read"
+        );
     }
 }

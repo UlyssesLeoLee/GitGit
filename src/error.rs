@@ -154,8 +154,9 @@ pub enum GitGitError {
     ///
     /// `[FACT]` This is a different fact from "the repository does not
     /// exist": the bare repository may well be there, and the checkout
-    /// may simply not have been made. The message says which of the two
-    /// directories was searched.
+    /// may simply not have been made. The message names the working-tree
+    /// root that was searched, because that is the directory the
+    /// operator has to look in.
     #[error("no working tree for repository `{name}` under the worktree root `{root}` (expected a checkout directory named after the repository there)")]
     WorktreeNotFound { name: String, root: String },
 
@@ -179,6 +180,15 @@ pub enum GitGitError {
     /// of the known ones.
     #[error("unknown diff target `{0}`: expected staged, worktree or head")]
     InvalidDiffTarget(String),
+
+    /// The path a diff was scoped to is not usable.
+    ///
+    /// `[FACT]` This is a bad request and not a server error: the
+    /// library refuses an empty path too, but it refuses it with a
+    /// generic message that carried no HTTP meaning, so it reached the
+    /// client as a 500 with no error code.
+    #[error("invalid diff path: {0}")]
+    InvalidDiffPath(String),
 
     /// A remote name or URL failed validation (V0 T8 `gitremote`).
     #[error("invalid remote URL: {0:?}")]
