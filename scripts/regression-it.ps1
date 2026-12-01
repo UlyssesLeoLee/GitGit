@@ -171,12 +171,51 @@ foreach ($name in @('alpha','beta')) {
     }
 }
 
+# ── Seed the working trees ──────────────────────────────────────────────────
+#
+# `[FACT]` The `status` and `diff` endpoints read a **working tree** — a
+# checkout with an index — while every other `/api/repos/*` endpoint
+# reads the **bare** repository under the repos directory. The two are
+# different things in different places, so the server has to be told
+# where the checkouts live (`--worktree-root`) and this tier has to make
+# them.
+#
+# `[FACT]` Three fixtures, one per answer the endpoints can give:
+#   * `alpha` — a real checkout with one commit and one staged change,
+#     so the status answer has something in it;
+#   * `beta`  — **no** checkout at all, so "there is no working tree
+#     here" is reachable;
+#   * `gamma` — a **bare** repository under the worktree root, so "that
+#     path is not a working tree" is reachable too.
+$worktreesDir = Join-Path $scratch 'worktrees'
+New-Item -ItemType Directory -Path $worktreesDir -Force | Out-Null
+
+$alphaTree = Join-Path $worktreesDir 'alpha'
+New-Item -ItemType Directory -Path $alphaTree -Force | Out-Null
+& $git -C $alphaTree init -q 2>&1 | Out-Null
+# `[FACT]` The branch is pinned: `git init` leaves HEAD on whatever the
+# machine's default is, and a fixture that asserts a branch name would
+# then be asserting the machine.
+& $git -C $alphaTree symbolic-ref HEAD refs/heads/main 2>&1 | Out-Null
+& $git -C $alphaTree config user.email 'it@example.invalid' 2>&1 | Out-Null
+& $git -C $alphaTree config user.name 'it' 2>&1 | Out-Null
+Set-Content -LiteralPath (Join-Path $alphaTree 'tracked.txt') -Value 'hello' -NoNewline
+& $git -C $alphaTree add -A 2>&1 | Out-Null
+& $git -C $alphaTree commit -q -m 'it fixture' 2>&1 | Out-Null
+# One staged change, so the status answer is not "clean" and the diff
+# answer has text in it.
+Set-Content -LiteralPath (Join-Path $alphaTree 'changed.txt') -Value 'changed' -NoNewline
+& $git -C $alphaTree add -A 2>&1 | Out-Null
+
+$gammaBare = Join-Path $worktreesDir 'gamma'
+& $git init --bare -q $gammaBare 2>&1 | Out-Null
+
 # ── Start the server ────────────────────────────────────────────────────────
 $logFile = Join-Path $scratch 'server.log'
 $serverProc = $null
 try {
     Write-Step "starting server on $Bind (log: $logFile)"
-    $serverArgs = @('serve','--bind',$Bind,'--repos-dir',$reposDir,'--vault-file-root',$vaultDir)
+    $serverArgs = @('serve','--bind',$Bind,'--repos-dir',$reposDir,'--vault-file-root',$vaultDir,'--worktree-root',$worktreesDir)
     # `[FACT]` `/api/*` requires HTTP Basic auth (2026-10-05). Every
     # baseline entry below therefore has to authenticate, and the server
     # has to be told which password to expect. The previous value is
