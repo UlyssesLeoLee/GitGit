@@ -617,16 +617,13 @@ async fn git_output_capped(
 /// `[FACT]` The empty tree's id is ASKED FOR rather than hard-coded,
 /// because the id depends on the repository's hash algorithm.
 async fn head_or_empty_tree(workdir: &Path) -> Result<String> {
-    match git_output(workdir, &["rev-parse", "--verify", "HEAD"]).await {
-        Ok(out) => {
-            let sha = out.trim().to_string();
-            if !sha.is_empty() {
-                return Ok(sha);
-            }
+    if let Ok(out) = git_output(workdir, &["rev-parse", "--verify", "HEAD"]).await {
+        let sha = out.trim().to_string();
+        if !sha.is_empty() {
+            return Ok(sha);
         }
-        // An unborn HEAD: `rev-parse --verify HEAD` exits 1.
-        Err(_) => {}
     }
+    // An unborn HEAD: `rev-parse --verify HEAD` exits 1.
     let empty = git_output(workdir, &["hash-object", "-t", "tree", "--stdin"]).await?;
     let sha = empty.trim().to_string();
     if sha.is_empty() {
