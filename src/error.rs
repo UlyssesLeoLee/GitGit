@@ -134,6 +134,62 @@ pub enum GitGitError {
     #[error("the `s3` vault backend requires a bucket name: set {0} or pass `--{1}` (an empty bucket puts the objects at the endpoint root, which is a shared namespace)")]
     InvalidVaultBucket(&'static str, &'static str),
 
+    /// The server was asked for a working-tree answer but was never told
+    /// where the working trees live.
+    ///
+    /// `[FACT]` The bare repositories live under the repos directory and
+    /// the checkouts live somewhere else, so "where is the working tree"
+    /// is a question the **server** has to be configured for. It is never
+    /// a question the client gets to answer: a client-supplied path
+    /// would turn an authenticated read into an arbitrary-path read.
+    ///
+    /// `[FACT]` The message names the environment variable and the flag
+    /// because the two of them are the whole configuration surface, and
+    /// an operator who cannot tell which knob to turn cannot act.
+    #[error("the server has no working-tree root configured: set {0} or pass `--{1}` (the status and diff endpoints read a working tree, and the server only manages the bare repositories under the repos directory)")]
+    WorktreeRootNotConfigured(&'static str, &'static str),
+
+    /// There is no checkout for the repository under the configured
+    /// working-tree root.
+    ///
+    /// `[FACT]` This is a different fact from "the repository does not
+    /// exist": the bare repository may well be there, and the checkout
+    /// may simply not have been made. The message names the working-tree
+    /// root that was searched, because that is the directory the
+    /// operator has to look in.
+    #[error("no working tree for repository `{name}` under the worktree root `{root}` (expected a checkout directory named after the repository there)")]
+    WorktreeNotFound { name: String, root: String },
+
+    /// The path a working-tree endpoint resolved to is not a working
+    /// tree.
+    ///
+    /// `[FACT]` `git status` in a bare repository exits 128 with
+    /// `fatal: this operation must be run in a work tree`. The library
+    /// classifies the directory from the filesystem instead
+    /// ([`crate::repo::status::is_bare_repo`]), so the answer is this
+    /// one rather than git's raw stderr.
+    #[error("not a git working tree: {0} (a bare repository has no working tree; `git status` and `git diff` need a checkout)")]
+    NotAWorkTree(String),
+
+    /// The diff target is not one of the three comparisons the library
+    /// knows.
+    ///
+    /// `[FACT]` The desktop shell has the same distinction
+    /// (`AppError::InvalidDiffTarget`), and the same reason: an
+    /// unknown target is a bad request, never a silent fallback to one
+    /// of the known ones.
+    #[error("unknown diff target `{0}`: expected staged, worktree or head")]
+    InvalidDiffTarget(String),
+
+    /// The path a diff was scoped to is not usable.
+    ///
+    /// `[FACT]` This is a bad request and not a server error: the
+    /// library refuses an empty path too, but it refuses it with a
+    /// generic message that carried no HTTP meaning, so it reached the
+    /// client as a 500 with no error code.
+    #[error("invalid diff path: {0}")]
+    InvalidDiffPath(String),
+
     /// A remote name or URL failed validation (V0 T8 `gitremote`).
     #[error("invalid remote URL: {0:?}")]
     InvalidRemoteUrl(String),

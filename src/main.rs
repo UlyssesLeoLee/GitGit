@@ -21,7 +21,7 @@ use gitgit::cloud::CloudDisk;
 use gitgit::config::{
     Config, VaultBackend, DEFAULT_S3_BUCKET, DEFAULT_S3_ENDPOINT, DEFAULT_S3_REGION,
     DEFAULT_VAULT_FILE_ROOT, S3_ACCESS_KEY_ENV, S3_BUCKET_ENV, S3_ENDPOINT_ENV, S3_KEY_PREFIX_ENV,
-    S3_KEY_PREFIX_UNSET, S3_REGION_ENV, S3_SECRET_KEY_ENV, VAULT_BACKEND_ENV,
+    S3_KEY_PREFIX_UNSET, S3_REGION_ENV, S3_SECRET_KEY_ENV, VAULT_BACKEND_ENV, WORKTREE_ROOT_ENV,
 };
 use gitgit::error::GitGitError;
 use gitgit::server::vault::{FileVault, S3Vault, VaultError};
@@ -96,6 +96,24 @@ fn build_config(cli: &Cli) -> anyhow::Result<Config> {
         _ => cli.vault_file_root.clone(),
     };
     let mut config = Config::new(cli.bind.clone(), cli.repos_dir.clone(), vault_file_root);
+
+    // Where the working trees live.
+    //
+    // `[FACT]` There is no default and no fallback, and the reason is
+    // the shape of the thing: the server manages BARE repositories under
+    // `repos_dir`, and a working tree is a checkout somewhere else. The
+    // flag wins, the environment variable fills in when the flag was not
+    // given, and with neither there is no working-tree root at all — so
+    // the HTTP `status` and `diff` endpoints answer with a typed error
+    // that says which knob to turn, rather than reading a directory
+    // nobody named.
+    config.worktree_root = match cli.worktree_root.clone() {
+        Some(root) => Some(root),
+        None => match std::env::var(WORKTREE_ROOT_ENV) {
+            Ok(v) if !v.trim().is_empty() => Some(PathBuf::from(v)),
+            _ => None,
+        },
+    };
 
     // Which backend the vault uses. The flag wins; the environment
     // variable fills in when the flag was not given; the default is the
@@ -190,6 +208,21 @@ fn build_vault(config: &Config) -> anyhow::Result<std::sync::Arc<dyn VersionedVa
 async fn run_serve(config: Config) -> anyhow::Result<()> {
     config.ensure_repos_dir()?;
     config.ensure_vault_root()?;
+    // `[FACT]` A configured working-tree root that does not exist is
+    // not a startup failure — the working tree is optional, and the
+    // server is perfectly able to serve the bare repositories without
+    // it. It IS worth a warning: with the root configured and missing,
+    // every `status` and `diff` request answers "no working tree for
+    // this repository", which reads like a per-repository problem and
+    // is actually a configuration one.
+    if let Some(root) = config.worktree_root.as_deref() {
+        if !root.is_dir() {
+            tracing::warn!(
+                worktree_root = %root.display(),
+                "the configured working-tree root does not exist; the status and diff endpoints will answer that no working tree was found"
+            );
+        }
+    }
     let bind = config.bind.clone();
     let vault = build_vault(&config)?;
 
