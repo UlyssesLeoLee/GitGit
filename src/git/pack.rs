@@ -98,6 +98,11 @@ struct ObjectHeader {
 
 impl Packfile {
     /// Open a packfile ✓.
+    ///
+    /// `[FACT]` The pack ends with the **SHA-1 of everything before it**
+    /// ✓ ⇒ a pack whose trailer does not match is **refused** ✓ —
+    /// reading a damaged pack halfway is how a repository gets corrupted
+    /// ✓.
     pub fn open(data: Vec<u8>) -> Result<Self> {
         if data.len() < 12 || &data[..4] != b"PACK" {
             return Err(bad("a packfile starts with PACK"));
@@ -105,6 +110,13 @@ impl Packfile {
         let version = u32::from_be_bytes([data[4], data[5], data[6], data[7]]);
         if version != 2 {
             return Err(bad("this packfile is not version 2"));
+        }
+        if data.len() >= 32 {
+            let mut expected = [0u8; 20];
+            expected.copy_from_slice(&data[data.len() - 20..]);
+            if sha1(&data[..data.len() - 20]) != expected {
+                return Err(bad("the packfile's checksum does not match its bytes"));
+            }
         }
         let count = u32::from_be_bytes([data[8], data[9], data[10], data[11]]) as usize;
         Ok(Packfile { data, count })
@@ -266,10 +278,6 @@ impl Packfile {
         for _ in 0..self.count {
             let offset = at;
             let header = self.header_at(at)?;
-            eprintln!(
-                "scan at {} kind {:?} size {} header_len {}",
-                at, header.kind, header.size, header.length
-            );
             let (kind, content, next) = match header.kind {
                 PackKind::OfsDelta => {
                     let (base_offset, body_at) =
@@ -519,6 +527,21 @@ impl PackIndex {
     }
 }
 
+/// Encode one offset for the index ✓.
+///
+/// `[FACT]` An offset that does not fit in thirty-one bits goes into
+/// the **64-bit table** ✓ and its 32-bit slot carries the table's index
+/// with the top bit set ✓ — a slot with the top bit set and no table
+/// entry is how a two gigabyte pack comes out unreadable ✓.
+fn encode_offset(offset: u64, large: &mut Vec<u64>) -> u32 {
+    if offset < 0x8000_0000 {
+        return offset as u32;
+    }
+    let slot = large.len() as u32;
+    large.push(offset);
+    0x8000_0000 | slot
+}
+
 /// The CRC-32 of `data` ✓ — the one git writes into its index ✓.
 pub fn crc32(data: &[u8]) -> u32 {
     let mut crc = 0xffff_ffffu32;
@@ -613,6 +636,7 @@ impl PackWriter {
         let mut entries = self.entries.clone();
         entries.sort_by_key(|entry| entry.0);
         let mut out = Vec::new();
+        let mut large: Vec<u64> = Vec::new();
         out.extend_from_slice(&[0xff, b't', b'O', b'c']);
         out.extend_from_slice(&2u32.to_be_bytes());
         // The fanout ✓: how many objects start with each byte ✓.
@@ -632,10 +656,16 @@ impl PackWriter {
             out.extend_from_slice(&crc.to_be_bytes());
         }
         for (_, offset, _) in &entries {
-            out.extend_from_slice(&(*offset as u32).to_be_bytes());
+            // `[FACT]` An offset that does not fit in thirty-one bits
+            // goes into the **64-bit table** ✓ and its 32-bit slot
+            // carries the table's index with the top bit set ✓.
+            let slot = encode_offset(*offset, &mut large);
+            out.extend_from_slice(&slot.to_be_bytes());
         }
-        // The large offsets ✓ — empty here ✓ because every offset fits
-        // in four bytes ✓.
+        // The large offsets ✓ — one per slot that pointed at them ✓.
+        for offset in &large {
+            out.extend_from_slice(&offset.to_be_bytes());
+        }
         let checksum = sha1(&self.data);
         out.extend_from_slice(&checksum);
         let own = sha1(&out);
@@ -710,6 +740,51 @@ mod tests {
     fn a_delta_for_the_wrong_base_is_refused() {
         let delta = vec![3u8, 1u8, 1u8, b'x'];
         assert!(apply_delta(b"too long a base", &delta).is_err());
+    }
+
+    /// `[FACT]` An offset that does not fit in thirty-one bits goes into
+    /// the **64-bit table** ✓ and its slot carries the index with the
+    /// top bit set ✓.
+    #[test]
+    fn a_large_offset_goes_into_the_large_table() {
+        let mut large: Vec<u64> = Vec::new();
+        assert_eq!(encode_offset(12, &mut large), 12);
+        assert!(large.is_empty());
+        let slot = encode_offset(0x8000_0000, &mut large);
+        assert_eq!(slot & 0x8000_0000, 0x8000_0000, "the slot must say so");
+        assert_eq!(
+            slot & 0x7fff_ffff,
+            0,
+            "the slot must name the table's entry"
+        );
+        assert_eq!(large, vec![0x8000_0000u64]);
+        let second = encode_offset(0x1_0000_0000, &mut large);
+        assert_eq!(
+            second & 0x7fff_ffff,
+            1,
+            "the second entry is the second slot"
+        );
+        assert_eq!(large.len(), 2);
+    }
+
+    /// `[FACT]` A pack whose **trailer** does not match its bytes is
+    /// **refused** ✓ — reading a damaged pack halfway is how a
+    /// repository gets corrupted ✓.
+    #[test]
+    fn a_pack_with_a_damaged_trailer_is_refused() {
+        let mut writer = PackWriter::new();
+        writer.add(ObjectKind::Blob, b"content\n");
+        let mut pack = writer.finish();
+        let last = pack.len() - 1;
+        pack[last] ^= 0xff;
+        let err = match Packfile::open(pack) {
+            Ok(_) => panic!("a pack with a damaged trailer was accepted"),
+            Err(e) => e,
+        };
+        assert!(
+            format!("{err}").contains("checksum"),
+            "the error must say what is wrong: {err}"
+        );
     }
 
     /// `[FACT]` **Real Git packs a repository** ✓ and this reads the
