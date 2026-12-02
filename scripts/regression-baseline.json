@@ -9,8 +9,8 @@
     "os": "Windows 11 (git-bash + PowerShell 5.1)"
   },
   "ut": {
-    "expectedTotal": 535,
-    "expectedPassed": 535,
+    "expectedTotal": 556,
+    "expectedPassed": 556,
     "expectedFailed": 0,
     "expectedIgnored": 0,
     "ignoredTest": "(none — the two vault end-to-end tests start the object store in-process, so they are no longer #[ignore])",
@@ -33,11 +33,13 @@
       "config::tests": 13,
       "credentials::tests": 4,
     "git::object": 11,
-    "git::pack": 6,
+    "git::pack": 7,
     "git::protocol": 6,
-    "git::odb": 6,
+    "git::reachable": 3,
+    "git::odb": 10,
     "git::refs": 13,
-    "git::sha1": 3,
+    "git::sha1": 5,
+    "git::upload_pack": 10,
     "git::zlib": 6,
       "objectstore::sigv4": 19,
       "objectstore::store": 3,
@@ -51,7 +53,7 @@
       "repo::store": 6,
       "server::api": 38,
       "server::auth": 15,
-      "server::http": 13,
+      "server::http": 14,
       "server::smart": 4,
       "server::subprocess": 5,
       "server::vault": 24,
@@ -105,7 +107,7 @@
     "command": "pwsh scripts/regression-st.ps1 -Bind 127.0.0.1:<port>",
     "timeoutSec": 600,
     "minAssertions": 13,
-    "rationale": "The tier asserts 13 greppable milestones individually (build, init-repo, server ready, first clone, default branch, initial commit, push to the default branch, feature branch, feature push, server holds the pushed commit object, second clone, merge commit, negative-auth push failed) plus 3 aggregate cases (PASS banner, smoke exit code, milestone count) -- 16 cases in total. minAssertions = 13 is an EXACT count, not a floor: the tier already asserts each milestone individually, so a floor could never be the sole cause of red, and the tier now asserts the observed count with Assert-Equal against the number of milestones that ran. 13 is exact because the milestone table has exactly 13 entries and every one of them must be present in the smoke log -- adding or removing a milestone without re-agreeing this file turns the count assertion red in either direction. The key keeps its historical name minAssertions; the value is an exact expectation now. -SkipBuild is accounted for: the build milestone is dropped from the table and recorded as a skip (the tier did not build, so that step did not run and is not a milestone that ran), so the expected count on that path is 12. timeoutSec 600 mirrors the build timeout smoke.ps1 actually applies (Invoke-External -TimeoutSec 600); the tier's own $TimeoutSec parameter is not wired to anything."
+    "rationale": "The tier runs scripts/smoke.ps1 TWICE -- once on the old fetch path (git's binary) and once on this repository's own upload-pack (ADR-0026 G4) -- so both paths are held to the same 13 greppable milestones individually (build, init-repo, server ready, first clone, default branch, initial commit, push to the default branch, feature branch, feature push, server holds the pushed commit object, second clone, merge commit, negative-auth push failed). Each run adds the PASS banner, the smoke exit code and the milestone count, plus one assertion on the upload-pack the server says it is using (the server's own log, not the tier's assumption). That is 13 x 2 milestones + 4 x 2 aggregate cases = 32 cases in a full run (plus one skip when -SkipBuild drops the build milestone). minAssertions = 13 is an EXACT count, not a floor: the tier already asserts each milestone individually, so a floor could never be the sole cause of red, and the tier now asserts the observed count with Assert-Equal against the number of milestones that ran. 13 is exact because the milestone table has exactly 13 entries and every one of them must be present in the smoke log -- adding or removing a milestone without re-agreeing this file turns the count assertion red in either direction. The key keeps its historical name minAssertions; the value is an exact expectation now. -SkipBuild is accounted for: the build milestone is dropped from the table and recorded as a skip (the tier did not build, so that step did not run and is not a milestone that ran), so the expected count on that path is 12. timeoutSec 600 mirrors the build timeout smoke.ps1 actually applies (Invoke-External -TimeoutSec 600); the tier's own $TimeoutSec parameter is not wired to anything."
   },
   "orchestrator": {
     "command": "pwsh scripts/regression.ps1",

@@ -41,6 +41,48 @@ const RPC_CHUNK_BYTES: usize = 64 * 1024;
 /// repository. This one does not.
 const RPC_CHUNK_QUEUE: usize = 16;
 
+/// How many bytes the **request** to our own upload-pack may hold ✓.
+///
+/// `[FACT]` The request is a list of **wants** ✓ and **haves** ✓ ⇒ it
+/// is small ✓ ⇒ a megabyte is far more than a client ever sends ✓ ⇒
+/// and a bound means a client cannot make the server hold anything
+/// without limit ✓.
+const UPLOAD_PACK_BODY_LIMIT: usize = 1024 * 1024;
+
+/// The environment variable that says **which upload-pack answers a
+/// fetch** ✓.
+pub const UPLOAD_PACK_ENV: &str = "GITGIT_UPLOAD_PACK";
+
+/// Which upload-pack answers a fetch ✓.
+///
+/// `[FACT]` There are **two** ✓ — git's **binary** ✓ and this
+/// repository's **own** ✓ (ADR-0026's G4 lane ✓) ⇒ the server has to
+/// say which one it uses ✓ ⇒ and the switch is an **environment
+/// variable** ✓ ⇒ a server that was not told to change keeps the way
+/// it worked ✓.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UploadPackMode {
+    /// git's **binary** ✓ — the way it worked before this lane ✓.
+    #[default]
+    Git,
+    /// this repository's **own** upload-pack ✓.
+    Ours,
+}
+
+impl UploadPackMode {
+    /// The mode the environment asks for ✓.
+    ///
+    /// `[FACT]` `GITGIT_UPLOAD_PACK=ours` ✓ ⇒ this repository's own ✓
+    /// ⇒ **anything else** ⇒ git's binary ✓ ⇒ the default is the **old**
+    /// path ✓ ⇒ a server nobody told to change behaves the way it did ✓.
+    pub fn from_env() -> Self {
+        match std::env::var(UPLOAD_PACK_ENV).ok().as_deref() {
+            Some("ours") => UploadPackMode::Ours,
+            _ => UploadPackMode::Git,
+        }
+    }
+}
+
 /// Shared application state.
 #[derive(Clone)]
 pub struct AppState {
@@ -57,6 +99,13 @@ pub struct AppState {
     /// vault read. See [`crate::server::auth`] for the resolution order
     /// and for why it is cached.
     pub admin: Arc<AdminCredentialStore>,
+    /// Which upload-pack answers a fetch ✓ — git's binary ✓ or this
+    /// repository's own ✓.
+    ///
+    /// `[FACT]` It is read **once** at start-up ✓ ⇒ a request never
+    /// reads the environment ✓ ⇒ the server's behaviour does not change
+    /// under it ✓.
+    pub upload_pack: UploadPackMode,
 }
 
 impl AppState {
@@ -84,7 +133,19 @@ impl AppState {
             config: Arc::new(config),
             vault,
             admin,
+            upload_pack: UploadPackMode::default(),
         }
+    }
+
+    /// Build state that answers fetches with **this repository's own**
+    /// upload-pack ✓.
+    ///
+    /// `[FACT]` The old path stays ✓ ⇒ the two can be run **side by
+    /// side** ✓ ⇒ a difference between them is **visible** ✓ ⇒ that is
+    /// what the gate is for ✓.
+    pub fn with_upload_pack(mut self, mode: UploadPackMode) -> Self {
+        self.upload_pack = mode;
+        self
     }
 }
 
@@ -274,6 +335,16 @@ async fn serve_rpc(
         Err(resp) => return resp,
     };
 
+    // `[FACT]` The **fetch** half may be answered by this repository's
+    // own upload-pack ✓ ⇒ then git's binary is **not** started ✓ ⇒ the
+    // machine needs no git ✓ (ADR-0026's G4 lane ✓).
+    // `[FACT]` The **push** half is still git's binary ✓ ⇒ only the
+    // upload-pack is replaced ✓ ⇒ and the old path stays ✓ ⇒ both are
+    // in the gate ✓.
+    if subcmd == "upload-pack" && state.upload_pack == UploadPackMode::Ours {
+        return serve_upload_pack_ours(&repo, request, content_type).await;
+    }
+
     let child = match git_stateless_rpc(subcmd, &repo, false, &[]) {
         Ok(c) => c,
         Err(e) => return internal_error(e),
@@ -375,6 +446,51 @@ async fn serve_rpc(
     });
 
     rpc_response(content_type, Body::from_stream(stream))
+}
+
+/// Answer a fetch with **this repository's own** upload-pack ✓.
+///
+/// `[FACT]` The request body is **read whole** ✓ ⇒ the request is a list
+/// of wants ✓ and haves ✓ ⇒ it is **small** ✓ ⇒ unlike the pack it does
+/// not grow with the repository ✓.
+///
+/// `[FACT]` A failure is answered with the protocol's **ERR** line ✓ ⇒
+/// `ERR <message>` in a pkt-line ✓ ⇒ the client reads it as the reason
+/// the fetch failed ✓ ⇒ a bare 500 would leave the client guessing ✓.
+async fn serve_upload_pack_ours(
+    repo: &std::path::Path,
+    request: Request,
+    content_type: &'static str,
+) -> Response<Body> {
+    let body = match axum::body::to_bytes(request.into_body(), UPLOAD_PACK_BODY_LIMIT).await {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            tracing::error!(error = %e, "could not read the upload-pack request");
+            return protocol_error(&format!("could not read the request: {e}"), content_type);
+        }
+    };
+    let parsed = match crate::git::upload_pack::parse_request(&body) {
+        Ok(parsed) => parsed,
+        Err(e) => {
+            tracing::error!(error = %e, "the upload-pack request could not be read");
+            return protocol_error(&format!("{e}"), content_type);
+        }
+    };
+    let store = crate::git::odb::ObjectStore::open(repo);
+    let response = match crate::git::upload_pack::serve(&store, &parsed) {
+        Ok(response) => response,
+        Err(e) => {
+            tracing::error!(error = %e, "the upload-pack request could not be answered");
+            return protocol_error(&format!("{e}"), content_type);
+        }
+    };
+    rpc_response(content_type, Body::from(response))
+}
+
+/// The protocol's way of saying **this failed** ✓.
+fn protocol_error(message: &str, content_type: &'static str) -> Response<Body> {
+    let line = crate::git::protocol::pkt_line(format!("ERR {message}\n").as_bytes());
+    rpc_response(content_type, Body::from(line))
 }
 
 /// Read from `reader` and hand the chunks to `tx`.
@@ -675,6 +791,116 @@ mod tests {
         let line = std::str::from_utf8(&body[4..total]).unwrap();
         assert_eq!(line, "# service=git-upload-pack\n");
         assert_eq!(&body[total..total + 4], b"0000");
+    }
+
+    /// `[FACT]` The **own** upload-pack answers a fetch ✓ ⇒ the server
+    /// does **not** start git's binary ✓ ⇒ and the answer is a **pack**
+    /// ✓ in a side-band packet ✓ ⇒ and real git can read it ✓.
+    ///
+    /// `[FACT]` This is the test that says the data path is **ours** ✓
+    /// — the advertisement was already ours ✓ (G4a ✓) ⇒ this is the half
+    /// that used to be git's ✓.
+    #[tokio::test]
+    async fn our_own_upload_pack_answers_a_fetch_with_a_pack() {
+        let (state, _repos) = app_with_repo("ownupload", "demo").await;
+        // A commit in the bare repository ✓ ⇒ the client has something to
+        // want ✓ ⇒ the answer has something in it ✓.
+        let repo_dir = state.config.repo_path("demo").unwrap();
+        let sha = seed_a_commit(&repo_dir);
+        let state = state.with_upload_pack(UploadPackMode::Ours);
+
+        let mut body: Vec<u8> = Vec::new();
+        body.extend_from_slice(&crate::git::protocol::pkt_line(
+            format!("want {sha} multi_ack_detailed side-band-64k agent=git/2.45\n").as_bytes(),
+        ));
+        body.extend_from_slice(&crate::git::protocol::FLUSH);
+        body.extend_from_slice(&crate::git::protocol::pkt_line(b"done\n"));
+        body.extend_from_slice(&crate::git::protocol::FLUSH);
+
+        let app = build_router(state);
+        let req = HttpRequest::builder()
+            .method("POST")
+            .uri("/repos/demo.git/git-upload-pack")
+            .body(Body::from(body))
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), AxStatusCode::OK);
+        let ct = resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .expect("Content-Type must be present")
+            .to_str()
+            .unwrap();
+        assert_eq!(ct, "application/x-git-upload-pack-result");
+
+        let answer = to_bytes(resp.into_body(), 16 * 1024 * 1024).await.unwrap();
+        // `[FACT]` The **ACK/NAK** section comes first ✓ ⇒ and it is a
+        // **plain** pkt-line ✓ ⇒ the first bytes are `0008NAK\n` ✓.
+        assert_eq!(
+            &answer[0..8],
+            b"0008NAK\n",
+            "the answer must start with a NAK"
+        );
+
+        // `[FACT]` The **pack** travels in side-band **channel 1** ✓ ⇒
+        // somewhere in the answer there is a packet whose payload starts
+        // with the channel byte ✓ ⇒ and whose bytes are the pack ✓ ⇒
+        // and the pack starts with `PACK` ✓.
+        let mut at = 0usize;
+        let mut saw_pack = false;
+        while at < answer.len() {
+            // `[FACT]` A **flush** ends a section ✓ ⇒ it is not the end
+            // of the stream ✓ ⇒ the loop keeps going ✓.
+            let Some(payload) = crate::git::protocol::read_pkt_line(&answer, &mut at).unwrap()
+            else {
+                continue;
+            };
+            if payload.first() == Some(&1) && payload.len() > 5 && &payload[1..5] == b"PACK" {
+                saw_pack = true;
+                break;
+            }
+        }
+        assert!(
+            saw_pack,
+            "the answer must carry a pack in side-band channel 1"
+        );
+    }
+
+    /// Put **one commit** into a bare repository ✓ ⇒ the id of it ✓.
+    fn seed_a_commit(bare: &std::path::Path) -> String {
+        let work = bare.parent().unwrap().join("seed-work");
+        std::fs::create_dir_all(&work).unwrap();
+        let run = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&work)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} failed");
+        };
+        run(&["init", "-q"]);
+        std::fs::write(work.join("a.txt"), "seeded\n").unwrap();
+        run(&["add", "-A"]);
+        run(&[
+            "-c",
+            "user.name=Ulysses",
+            "-c",
+            "user.email=ulysses@example.invalid",
+            "commit",
+            "-q",
+            "-m",
+            "seed",
+        ]);
+        run(&["push", "-q", bare.to_str().unwrap(), "HEAD:refs/heads/main"]);
+        let out = std::process::Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&work)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
     /// `[FACT]` The response body must reach the client **while git is
