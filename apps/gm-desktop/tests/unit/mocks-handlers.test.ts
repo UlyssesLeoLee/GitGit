@@ -179,3 +179,28 @@ describe('mocks / handlers — installMock() identity', () => {
     expect(bridge()).toBe(before);
   });
 });
+
+describe('mocks / handlers — the layer runs in a browser too', () => {
+  it('measures a secret without Node\'s Buffer, because the browser has none', async () => {
+    // `[FACT]` The dev mock is installed in a plain browser (that is the
+    // whole point of the dev-only installation), and Vite does not
+    // provide Node's `Buffer` global there. A handler that measures a
+    // secret's size with `Buffer.byteLength(...)` therefore throws in the
+    // browser - the one place where the mock is the only backend there
+    // is - and the secret is never stored.
+    //
+    // `[FACT]` The measurement is in **UTF-8 bytes**, not characters:
+    // '密码' is two characters and six bytes. A `String.length` would
+    // answer 2, so this also pins that the count is the byte count.
+    vi.stubGlobal('Buffer', undefined);
+
+    const value = '密码';
+    const key = 'mock-browser-safety.probe';
+    await bridge()('vault_set', { key, value });
+    await bridge()('set_admin_password', { password: value });
+    await bridge()('ai_key_set', { provider: 'openai', key: value });
+
+    const versions = (await bridge()('vault_versions', { key })) as VersionEntryDto[];
+    expect(versions[0]?.byte_len).toBe(6);
+  });
+});

@@ -116,13 +116,19 @@
   `stores/locale`, rather than being written from a component.
 -->
 
-<div class="flex h-screen w-screen overflow-hidden" data-testid="app-shell">
+<div
+  class="flex h-screen w-screen overflow-hidden bg-slate-100 dark:bg-slate-900"
+  data-testid="app-shell"
+>
   <Sidebar />
 
   <main class="flex flex-1 flex-col overflow-hidden" data-testid="main-panel">
     <ServerStatusBar />
 
-    <div class="flex-1 overflow-y-auto p-6" data-testid="page-host">
+    <!-- `[FACT]` The page is newsprint: a flat warm sheet with the dot
+         grid printed over it, the way a comic shades a background
+         instead of painting it a flat grey. -->
+    <div class="halftone flex-1 overflow-y-auto p-6" data-testid="page-host">
       {#if bootError}
         <ErrorBoundary>
           <div class="card max-w-prose">

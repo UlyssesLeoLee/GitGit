@@ -23,6 +23,20 @@ import type {
   VersionEntryDto,
 } from '$lib/api/types';
 
+/**
+ * The number of bytes a string takes in UTF-8.
+ *
+ * `[FACT]` This layer runs in a **browser** as well as under Node ✓, and
+ * Vite does not provide Node's `Buffer` global in the browser ✓ — so
+ * `Buffer.byteLength(...)` throws a `ReferenceError` there ✓, which
+ * would break every mock handler that measures a secret's size ✓.
+ * `TextEncoder` is in the browser platform itself ✓, so it is the one
+ * that works in both places ✓.
+ */
+function utf8Length(value: string): number {
+  return new TextEncoder().encode(value).length;
+}
+
 interface MockStore {
   server: ServerStatus;
   repos: RepoSummary[];
@@ -469,7 +483,7 @@ async function handle(cmd: string, args?: Record<string, unknown>): Promise<unkn
       const newVersion: VersionEntryDto = {
         version: existing.length + 1,
         bytes_sha256: (existing.length + 1).toString(16).padStart(64, 'c'),
-        byte_len: Buffer.byteLength(value, 'utf-8'),
+        byte_len: utf8Length(value),
         created_at_unix_ms: Date.now(),
         change_note: null,
       };
@@ -541,7 +555,7 @@ async function handle(cmd: string, args?: Record<string, unknown>): Promise<unkn
       const newVersion: VersionEntryDto = {
         version: existing.length + 1,
         bytes_sha256: (existing.length + 1).toString(16).padStart(64, 'f'),
-        byte_len: Buffer.byteLength(password, 'utf-8'),
+        byte_len: utf8Length(password),
         created_at_unix_ms: Date.now(),
         change_note: null,
       };
@@ -768,7 +782,7 @@ async function handle(cmd: string, args?: Record<string, unknown>): Promise<unkn
       const newVersion: VersionEntryDto = {
         version,
         bytes_sha256: (version).toString(16).padStart(64, 'a'),
-        byte_len: Buffer.byteLength(key, 'utf-8'),
+        byte_len: utf8Length(key),
         created_at_unix_ms: Date.now(),
         change_note: null,
       };

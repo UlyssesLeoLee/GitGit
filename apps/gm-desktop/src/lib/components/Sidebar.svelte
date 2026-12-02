@@ -33,7 +33,7 @@
 </script>
 
 <aside
-  class="flex h-full w-56 shrink-0 flex-col border-r border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800"
+  class="flex h-full w-56 shrink-0 flex-col border-r-2 border-ink bg-slate-50 dark:bg-slate-800"
   data-testid="sidebar"
 >
   <div class="flex items-center gap-2 px-4 py-4 text-base font-semibold">
@@ -46,7 +46,8 @@
       {@const active = isActive(item, $activePath)}
       <a
         href={href(item.href)}
-        class="block rounded-md px-3 py-2 text-sm font-medium transition-colors hover:bg-slate-100 dark:hover:bg-slate-700"
+        class="tab block rounded-sm px-3 py-2 text-sm font-bold uppercase tracking-wide transition-colors hover:bg-slate-100 dark:hover:bg-slate-700"
+        class:tab-active={active}
         class:bg-accent-50={active}
         class:text-accent-700={active}
         class:dark:bg-slate-700={active}
