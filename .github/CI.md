@@ -594,6 +594,11 @@ git 还能不能用**：
   `scripts/verify-s3-vault.ps1` 用的是同一个。
 - `[FACT]` 不覆盖**真实**的云盘凭据：`GITGIT_CLOUD_*_ACCESS_KEY` /
   `GITGIT_CLOUD_*_SECRET_KEY` 走环境变量，脚本每次现铸一个一次性 secret。
+- `[FACT]` **Google Drive 面不在端到端门禁里** ✓：端到端跑的是 **S3 面** ✓（对着仓内
+  自建的对象存储 ✓）。Drive 面的验证在**库层** ✓ —— `src/cloud/drive.rs` 的 `mod tests` ✓
+  起一个**本地 mock Drive 服务端** ✓ 跑真 HTTP ✓（分页 ✓、Bearer 头 ✓、token 请求体 ✓、
+  Drive 改名被拒 ✓、refresh token 被拒时报出变量名 ✓）。真实 Google Drive 端点仍
+  **未验证** ✓（见 ADR-0025 §5 ✓）。
 
 ## 四道端到端门禁：它们各自证明什么（2026-11-29）
 
