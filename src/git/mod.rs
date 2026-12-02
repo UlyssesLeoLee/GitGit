@@ -35,6 +35,7 @@
 pub mod object;
 pub mod odb;
 pub mod pack;
+pub mod protocol;
 pub mod refs;
 pub mod sha1;
 pub mod zlib;

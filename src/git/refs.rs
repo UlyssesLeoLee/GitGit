@@ -45,6 +45,42 @@ pub struct Refs {
     git_dir: PathBuf,
 }
 
+/// Walk the loose refs under `root` ✓.
+///
+/// `[FACT]` A ref's name is its path under `refs/` ✓ with a `refs/`
+/// prefix ✓ — `refs/heads/main` ✓ ⇒ and the file holds one id ✓.
+/// `[FACT]` A `.lock` file is **not** a ref ✓ — it is git's own lock ✓
+/// ⇒ it is skipped ✓.
+fn walk_refs(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) -> Result<()> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(GitGitError::Io(e)),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_dir() {
+            walk_refs(root, &path, out)?;
+            continue;
+        }
+        let file_name = entry.file_name();
+        let file_name = file_name.to_string_lossy();
+        if file_name.ends_with(".lock") {
+            continue;
+        }
+        let relative = path.strip_prefix(root).unwrap_or(&path);
+        let name = format!("refs/{}", relative.to_string_lossy().replace('\\', "/"));
+        let raw = std::fs::read_to_string(&path)?;
+        let id = raw.trim().to_string();
+        if id.is_empty() {
+            continue;
+        }
+        out.push((name, id));
+    }
+    Ok(())
+}
+
 /// A ref name that must never become a path ✓.
 fn bad_name(message: &str) -> GitGitError {
     GitGitError::Io(std::io::Error::new(
@@ -97,6 +133,51 @@ impl Refs {
         Refs {
             git_dir: git_dir.to_path_buf(),
         }
+    }
+
+    /// What `HEAD` points at ✓ — the branch's name ✓ and its id ✓.
+    ///
+    /// `[FACT]` `HEAD` is either a **symbolic** ref ✓ (`ref: refs/heads/main` ✓)
+    /// or a **detached** one ✓ (an id ✓). `[FACT]` A symbolic `HEAD` whose
+    /// branch has **no commit yet** is **unborn** ✓ ⇒ there is no id to
+    /// report ✓ ⇒ `None` ✓.
+    pub fn head(&self) -> Result<Option<(String, String)>> {
+        let raw = std::fs::read_to_string(self.git_dir.join("HEAD"))?;
+        let text = raw.trim();
+        if let Some(target) = text.strip_prefix("ref: ") {
+            let target = target.trim().to_string();
+            match self.resolve(&target)? {
+                Some(id) => Ok(Some((target, id))),
+                // `[FACT]` Unborn ✓ ⇒ the branch exists as a name ✓ but
+                // has no commit yet ✓.
+                None => Ok(None),
+            }
+        } else if text.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(("HEAD".to_string(), text.to_string())))
+        }
+    }
+
+    /// Every ref in this repository ✓ — the name and the id ✓.
+    ///
+    /// `[FACT]` The loose refs come first ✓ — they **win** over a packed
+    /// ref with the same name ✓ — and `packed-refs` fills in the rest ✓.
+    /// `HEAD` is **not** among them ✓: it is a symbolic pointer ✓, not a
+    /// ref a client can clone ✓.
+    pub fn all_refs(&self) -> Result<Vec<(String, String)>> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        let refs_root = self.git_dir.join("refs");
+        if refs_root.is_dir() {
+            walk_refs(&refs_root, &refs_root, &mut out)?;
+        }
+        // A loose ref wins over a packed one with the same name ✓.
+        for (name, id) in self.packed_refs()? {
+            if !out.iter().any(|(existing, _)| *existing == name) {
+                out.push((name, id));
+            }
+        }
+        Ok(out)
     }
 
     /// Where the loose ref called `name` lives ✓.

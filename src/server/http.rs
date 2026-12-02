@@ -209,42 +209,33 @@ async fn handle_repo_any(
 
 /// `GET /repos/<name>.git/info/refs?service=git-{upload,receive}-pack`
 async fn serve_info_refs(state: &AppState, name: &str, service: &str) -> Response<Body> {
-    let subcmd = match service {
-        "git-upload-pack" => "upload-pack",
-        "git-receive-pack" => "receive-pack",
-        other => {
-            return bad_request(format!("unsupported service: {other}"));
-        }
-    };
+    if !matches!(service, "git-upload-pack" | "git-receive-pack") {
+        return bad_request(format!("unsupported service: {service}"));
+    }
     let repo = match resolve_repo(state, name) {
         Ok(p) => p,
         Err(resp) => return resp,
     };
 
-    // Run `git <subcmd> --stateless-rpc --advertise-refs <repo>` and capture stdout.
-    let mut child = match git_stateless_rpc(subcmd, &repo, true, &[]) {
-        Ok(c) => c,
-        Err(e) => return internal_error(e),
+    // `[FACT]` The advertisement is **ours** ✓ (ADR-0026's G4 lane ✓):
+    // the refs of the repository ✓ read through this repository's own
+    // reference layer ✓ — not through `git upload-pack --advertise-refs` ✓.
+    //
+    // `[INFERENCE]` The **service line** is still added here ✓ because
+    // that is the HTTP layer's job ✓ — git's own advertisement does not
+    // carry it ✓ (the HTTP layer adds it ✓), and the bytes are the same
+    // either way ✓.
+    let refs = crate::git::refs::Refs::open(&repo);
+    let mut body = match crate::git::protocol::advertise_repo(&refs) {
+        Ok(body) => body,
+        Err(e) => {
+            tracing::error!(error = %e, "failed to advertise the repository's refs");
+            return internal_error(e);
+        }
     };
-
-    // We don't need stdin; drop it so the child can finish cleanly.
-    drop(child.stdin);
-
-    // Drain stdout into a Vec<u8>.
-    let mut buf = Vec::with_capacity(4096);
-    if let Err(e) = child.stdout.read_to_end(&mut buf).await {
-        tracing::error!(error = %e, "failed reading git stdout");
-        return internal_error(GitGitError::Io(e));
-    }
-
-    if let Err(e) = await_success(child.child, &format!("git {subcmd} --advertise-refs")).await {
-        tracing::error!(error = %e, "git child failed");
-        return internal_error(e);
-    }
-
-    // Prepend the smart-HTTP announcement frame.
-    let mut body = announce_frame(service);
-    body.append(&mut buf);
+    let mut frame = announce_frame(service);
+    frame.append(&mut body);
+    body = frame;
 
     // The Content-Type depends on which service the client requested:
     // upload-pack and receive-pack each have their own MIME type.
