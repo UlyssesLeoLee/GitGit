@@ -1,0 +1,405 @@
+//! Git's references ✓ — where the repository says "this branch is that
+//! commit" ✓.
+//!
+//! `[FACT]` Three places hold them ✓:
+//!
+//! - **`HEAD`** ✓ — which branch is checked out ✓;
+//! - the **loose** refs ✓ — one file per ref ✓ (`refs/heads/main` ✓);
+//! - **`packed-refs`** ✓ — every ref in one file ✓ (git packs them when
+//!   there are many ✓, or on demand ✓).
+//!
+//! `[FACT]` A ref file holds **one line** ✓: forty hex characters and a
+//! newline ✓ — the id it points at ✓. `HEAD` is the exception ✓: it may
+//! hold `ref: refs/heads/main` ✓ instead ✓, which means "the branch
+//! that is checked out" ✓.
+//!
+//! `[FACT]` **A loose ref wins over a packed one** ✓ with the same
+//! name ✓ — that is how git reads them ✓, and it is what makes packing
+//! safe to do at any time ✓.
+//!
+//! `[FACT]` **Updating a ref takes the old value** ✓ — `git update-ref`
+//! will only write when the ref still holds what the caller expects ✓
+//! ⇒ two writers cannot overwrite each other ✓ ⇒ that is how git avoids
+//! losing a commit ✓.
+//!
+//! `[INFERENCE]` The ref names come from **the user** ✓ ⇒ they become
+//! **paths** ✓ ⇒ a name like `../../etc/passwd` or `/etc/passwd` must
+//! never be turned into a path ✓ ⇒ they are refused here ✓.
+
+use std::path::{Path, PathBuf};
+
+use crate::error::{GitGitError, Result};
+
+/// What a ref points at ✓.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    /// Another ref ✓ — `ref: refs/heads/main` ✓.
+    Symbolic(String),
+    /// An object id ✓ — forty hex characters ✓.
+    Direct(String),
+}
+
+/// The references of one repository ✓.
+pub struct Refs {
+    /// The repository's **git directory** ✓.
+    git_dir: PathBuf,
+}
+
+/// A ref name that must never become a path ✓.
+fn bad_name(message: &str) -> GitGitError {
+    GitGitError::Io(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        message.to_string(),
+    ))
+}
+
+/// Check a ref name ✓ before it is turned into a path ✓.
+///
+/// `[FACT]` The rules ✓: no `..` ✓, no absolute path ✓, no backslash ✓,
+/// and no name ending in `.lock` ✓ — that suffix is what git uses for
+/// its own lock files ✓ ⇒ writing a ref with that name would collide
+/// with the lock ✓.
+pub fn validate_ref_name(name: &str) -> Result<()> {
+    if name.is_empty() {
+        return Err(bad_name("a reference needs a name"));
+    }
+    if name.starts_with('/') || name.contains('\\') {
+        return Err(bad_name(&format!(
+            "the reference name {name:?} is not a path inside the repository"
+        )));
+    }
+    if name.contains("..") {
+        return Err(bad_name(&format!(
+            "the reference name {name:?} walks out of the repository"
+        )));
+    }
+    if name.ends_with(".lock") {
+        return Err(bad_name(&format!(
+            "the reference name {name:?} ends in .lock, which git reserves for its own locks"
+        )));
+    }
+    Ok(())
+}
+
+impl Refs {
+    /// The references of the repository whose git directory is `git_dir` ✓.
+    pub fn open(git_dir: &Path) -> Self {
+        Refs {
+            git_dir: git_dir.to_path_buf(),
+        }
+    }
+
+    /// Where the loose ref called `name` lives ✓.
+    pub fn loose_path(&self, name: &str) -> PathBuf {
+        self.git_dir.join(name)
+    }
+
+    /// What `HEAD` points at ✓.
+    ///
+    /// `[FACT]` `HEAD` is either a **symbolic** ref ✓ — `ref: refs/…` ✓ —
+    /// or a **detached** one ✓ — an id ✓.
+    pub fn read_head(&self) -> Result<Target> {
+        let raw = std::fs::read_to_string(self.git_dir.join("HEAD"))?;
+        let text = raw.trim();
+        if let Some(name) = text.strip_prefix("ref: ") {
+            return Ok(Target::Symbolic(name.trim().to_string()));
+        }
+        Ok(Target::Direct(text.to_string()))
+    }
+
+    /// The id the ref called `name` points at ✓.
+    ///
+    /// `[FACT]` `None` means the ref does not exist ✓ — and for a branch
+    /// that has no commit yet ✓ that is **normal** ✓, not an error ✓.
+    pub fn resolve(&self, name: &str) -> Result<Option<String>> {
+        validate_ref_name(name)?;
+        // The loose ref first ✓.
+        let path = self.loose_path(name);
+        if path.is_file() {
+            let raw = std::fs::read_to_string(&path)?;
+            let text = raw.trim();
+            if text.is_empty() {
+                return Ok(None);
+            }
+            return Ok(Some(text.to_string()));
+        }
+        // Then the packed one ✓.
+        Ok(self
+            .packed_refs()?
+            .into_iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, id)| id))
+    }
+
+    /// Every packed ref ✓ — the name and the id ✓.
+    pub fn packed_refs(&self) -> Result<Vec<(String, String)>> {
+        let path = self.git_dir.join("packed-refs");
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        for line in raw.lines() {
+            if line.starts_with('#') || line.starts_with('^') || line.trim().is_empty() {
+                // The header ✓, the peeled lines ✓ (they belong to the
+                // line above ✓), and the blank ones ✓.
+                continue;
+            }
+            let Some((id, name)) = line.split_once(' ') else {
+                continue;
+            };
+            out.push((name.trim().to_string(), id.trim().to_string()));
+        }
+        Ok(out)
+    }
+
+    /// Point the ref called `name` at `new` ✓.
+    ///
+    /// `[FACT]` When `old` is given ✓, the ref must hold exactly that ✓
+    /// or the update is **refused** ✓ — that is how git keeps two writers
+    /// from overwriting each other ✓.
+    pub fn update(&self, name: &str, old: Option<&str>, new: &str) -> Result<()> {
+        validate_ref_name(name)?;
+        let current = self.resolve(name)?;
+        if let Some(expected) = old {
+            let matches = match (current.as_deref(), expected) {
+                (None, "") => true,
+                (Some(current), expected) => current == expected,
+                (None, _) => false,
+            };
+            if !matches {
+                return Err(bad_name(&format!(
+                    "the reference {name:?} does not hold {expected:?} - the update was refused"
+                )));
+            }
+        }
+        let path = self.loose_path(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        // Write under a temporary name and rename ✓ — a reader must never
+        // see half a ref ✓.
+        let temporary = path.with_extension("lock-tmp");
+        std::fs::write(&temporary, format!("{new}\n"))?;
+        std::fs::rename(&temporary, &path)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn unique_temp(label: &str) -> PathBuf {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let pid = std::process::id();
+        let dir = std::env::temp_dir().join(format!(
+            "gitgit-test-refs-{label}-{pid}-{n}-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A repository made by **real git** ✓ — the oracle ✓.
+    fn real_repo(label: &str) -> PathBuf {
+        let dir = unique_temp(label);
+        let status = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&dir)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git init failed");
+        dir
+    }
+
+    /// `[FACT]` **Real Git is the oracle** ✓ — this reads the `HEAD` that
+    /// real Git wrote ✓.
+    #[test]
+    fn real_gits_head_is_read() {
+        let repo = real_repo("head");
+        let refs = Refs::open(&repo.join(".git"));
+        let head = refs.read_head().unwrap();
+        match head {
+            Target::Symbolic(name) => {
+                // `[FACT]` The default branch name is git's choice ✓
+                // (`main` ✓ or `master` ✓) ⇒ **do not write it down** ✓.
+                assert!(name.starts_with("refs/heads/"), "HEAD points at {name:?}");
+            }
+            Target::Direct(id) => panic!("a fresh repository has a symbolic HEAD, got {id:?}"),
+        }
+    }
+
+    /// `[FACT]` A branch that has no commit yet resolves to **nothing** ✓
+    /// — that is normal ✓, not an error ✓.
+    #[test]
+    fn a_branch_with_no_commit_resolves_to_nothing() {
+        let repo = real_repo("unborn");
+        let refs = Refs::open(&repo.join(".git"));
+        let name = match refs.read_head().unwrap() {
+            Target::Symbolic(name) => name,
+            other => panic!("expected a symbolic HEAD, got {other:?}"),
+        };
+        assert_eq!(refs.resolve(&name).unwrap(), None);
+    }
+
+    /// `[FACT]` **Real Git writes the refs** ✓ and this reads them ✓.
+    #[test]
+    fn real_gits_refs_are_read() {
+        let repo = real_repo("refs");
+        let status = std::process::Command::new("git")
+            .args(["commit", "-q", "--allow-empty", "-m", "one"])
+            .current_dir(&repo)
+            .env("GIT_AUTHOR_NAME", "Ulysses")
+            .env("GIT_AUTHOR_EMAIL", "ulysses@example.invalid")
+            .env("GIT_COMMITTER_NAME", "Ulysses")
+            .env("GIT_COMMITTER_EMAIL", "ulysses@example.invalid")
+            .status()
+            .unwrap();
+        assert!(status.success(), "git commit failed");
+
+        let refs = Refs::open(&repo.join(".git"));
+        let name = match refs.read_head().unwrap() {
+            Target::Symbolic(name) => name,
+            other => panic!("expected a symbolic HEAD, got {other:?}"),
+        };
+        let id = refs
+            .resolve(&name)
+            .unwrap()
+            .expect("the branch has a commit");
+        assert_eq!(id.len(), 40, "a git id is forty hex characters");
+        assert!(id.chars().all(|c| c.is_ascii_hexdigit()));
+
+        // `[FACT]` Now let **real Git pack the refs** ✓ — that is the
+        // only way to see the format Git actually writes ✓ — and read
+        // them again ✓. Git removes the loose files when it packs ✓, so
+        // the answer now has to come out of `packed-refs` ✓.
+        let status = std::process::Command::new("git")
+            .args(["pack-refs", "--all"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git pack-refs failed");
+        assert!(
+            !repo.join(".git").join(&name).is_file(),
+            "git left the loose ref behind"
+        );
+        assert!(
+            repo.join(".git").join("packed-refs").is_file(),
+            "git wrote no packed-refs"
+        );
+        assert_eq!(
+            refs.resolve(&name).unwrap(),
+            Some(id.clone()),
+            "the packed ref did not read back"
+        );
+    }
+
+    /// `[FACT]` **Real Git reads the refs this writes** ✓ — that is the
+    /// half that matters ✓: a ref this module writes has to be a ref
+    /// git understands ✓.
+    #[test]
+    fn real_git_reads_a_ref_this_writes() {
+        let repo = real_repo("write");
+        let refs = Refs::open(&repo.join(".git"));
+        let id = "1234567890123456789012345678901234567890";
+        refs.update("refs/heads/topic", None, id).unwrap();
+
+        let output = std::process::Command::new("git")
+            .args(["rev-parse", "refs/heads/topic"])
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git could not read the ref: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            id,
+            "git read a different id"
+        );
+    }
+
+    /// `[FACT]` An update whose old value does not match is **refused** ✓
+    /// — that is what keeps two writers from overwriting each other ✓.
+    #[test]
+    fn an_update_with_the_wrong_old_value_is_refused() {
+        let repo = real_repo("old");
+        let refs = Refs::open(&repo.join(".git"));
+        let first = "1111111111111111111111111111111111111111";
+        let second = "2222222222222222222222222222222222222222";
+        refs.update("refs/heads/topic", None, first).unwrap();
+        let err = refs
+            .update(
+                "refs/heads/topic",
+                Some(second),
+                "3333333333333333333333333333333333333333",
+            )
+            .unwrap_err();
+        assert!(
+            format!("{err}").contains("refused"),
+            "the error must say what happened: {err}"
+        );
+        assert_eq!(
+            refs.resolve("refs/heads/topic").unwrap(),
+            Some(first.to_string())
+        );
+    }
+
+    /// `[FACT]` A packed ref is read ✓ — and a loose ref **wins** over
+    /// a packed one with the same name ✓.
+    #[test]
+    fn a_loose_ref_wins_over_a_packed_one() {
+        let dir = unique_temp("packed");
+        let git_dir = dir.join(".git");
+        std::fs::create_dir_all(git_dir.join("refs/heads")).unwrap();
+        std::fs::write(
+            git_dir.join("packed-refs"),
+            "# pack-refs with: peeled fully-peeled sorted \n\
+1111111111111111111111111111111111111111 refs/heads/main\n",
+        )
+        .unwrap();
+        let refs = Refs::open(&git_dir);
+        assert_eq!(
+            refs.resolve("refs/heads/main").unwrap(),
+            Some("1111111111111111111111111111111111111111".to_string())
+        );
+        // Now the loose one says something else ✓.
+        std::fs::write(
+            git_dir.join("refs/heads/main"),
+            "2222222222222222222222222222222222222222\n",
+        )
+        .unwrap();
+        assert_eq!(
+            refs.resolve("refs/heads/main").unwrap(),
+            Some("2222222222222222222222222222222222222222".to_string())
+        );
+    }
+
+    /// `[FACT]` A ref name that would walk out of the repository is
+    /// **refused** ✓ — the names come from the user ✓.
+    #[test]
+    fn a_ref_name_that_walks_out_is_refused() {
+        for name in [
+            "../outside",
+            "refs/heads/../../outside",
+            "/etc/passwd",
+            "refs\\heads\\main",
+            "refs/heads/topic.lock",
+            "",
+        ] {
+            assert!(
+                validate_ref_name(name).is_err(),
+                "the name {name:?} should have been refused"
+            );
+        }
+        assert!(validate_ref_name("refs/heads/main").is_ok());
+    }
+}

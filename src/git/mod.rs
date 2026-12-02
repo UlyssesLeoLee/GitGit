@@ -20,6 +20,8 @@
 //!   here because nothing in the dependency tree can read it ✓.
 //! - [`odb`] — the **loose** object store ✓: where an object that is
 //!   not in a packfile lives ✓, and how it is read and written ✓.
+//! - [`refs`] — the **references** ✓: `HEAD` ✓, the loose refs ✓, and
+//!   `packed-refs` ✓.
 //!
 //! # What is still to come
 //!
@@ -32,5 +34,6 @@
 
 pub mod object;
 pub mod odb;
+pub mod refs;
 pub mod sha1;
 pub mod zlib;
