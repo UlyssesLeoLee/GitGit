@@ -3,6 +3,21 @@
  * utility classes; the rest of the file carries prose, scrollbar,
  * and focus styles that are easier to keep here than to repeat
  * across components.
+ *
+ * ── The look ────────────────────────────────────────────────────────────
+ *
+ * `[FACT]` This shell is drawn as an **American comic printed on
+ * newsprint**: flat spot colours, a warm paper, and INK — a hard black
+ * outline with a solid offset shadow, never a blur. A blurred shadow
+ * reads as "soft UI"; a hard block reads as "printed".
+ *
+ * `[FACT]` The ink is a CSS variable, not a fixed colour: near-black
+ * on the light page, cream on the night page. One `border-ink` therefore
+ * draws a visible outline on BOTH pages, which a fixed colour cannot do.
+ *
+ * `[FACT]` Everything below stays inside what the shell already had —
+ * system fonts, no bundled webfont, no new dependency. The comic is
+ * made of tokens and three lines of CSS, not of a renderer.
  */
 
 @tailwind base;
@@ -13,13 +28,34 @@
  * Theme tokens. The `--theme-…` custom properties are read by
  * `lib/stores/theme.ts` and re-assigned on theme toggle. Tailwind's
  * `darkMode: 'class'` config picks up the data-theme attribute.
+ *
+ * `[FACT]` The `…-rgb` custom properties hold SPACE SEPARATED channel
+ * values, not a colour, because Tailwind's `<alpha-value>` placeholder
+ * needs the channels to compose an `rgb(… / <alpha-value>)` — that is
+ * what lets `border-ink` and `bg-ink/10` share one token.
  */
 :root[data-theme='light'],
 :root[data-theme='auto'] {
   color-scheme: light;
+  /* The ink: near-black, but WARM — pure black on warm paper reads as
+     a hole punched in the page. */
+  --ink-rgb: 22 19 15;
+  --ink-soft-rgb: 58 51 43;
+  /* The halftone dots: the newsprint shading. */
+  --halftone-rgb: 22 19 15;
+  /* A comic's shadow is a SOLID OFFSET BLOCK. */
+  --shadow-ink: 4px 4px 0 0 rgb(var(--ink-rgb));
+  --shadow-ink-sm: 3px 3px 0 0 rgb(var(--ink-rgb));
 }
 :root[data-theme='dark'] {
   color-scheme: dark;
+  /* `[FACT]` On the night page the ink is CREAM: the outline has to be
+     lighter than the paper to be seen at all. */
+  --ink-rgb: 242 233 214;
+  --ink-soft-rgb: 185 178 164;
+  --halftone-rgb: 242 233 214;
+  --shadow-ink: 4px 4px 0 0 rgb(var(--ink-rgb));
+  --shadow-ink-sm: 3px 3px 0 0 rgb(var(--ink-rgb));
 }
 
 @layer base {
@@ -28,7 +64,7 @@
     @apply h-full;
   }
   body {
-    @apply min-h-screen antialiased;
+    @apply min-h-screen antialiased bg-slate-100 text-slate-900 dark:bg-slate-900 dark:text-slate-50;
     font-feature-settings: 'cv11', 'ss01';
   }
   /* Native form-control look on every platform. */
@@ -50,35 +86,115 @@
   ::-webkit-scrollbar-track {
     @apply bg-transparent;
   }
-  /* Visible focus ring on every interactive element. */
+  /* Visible focus ring on every interactive element.
+     `[FACT]` The ring is the spot BLUE, not the ink: on a button that
+     already carries an ink outline, an ink ring would merge with it.
+     A blue ring also clears the contrast bar on both pages. */
   *:focus-visible {
-    @apply outline-2 outline-offset-2 outline-accent-500;
+    @apply outline-2 outline-offset-4 outline-spot-blue;
   }
 }
 
 @layer components {
+  /* ── the ink block ──────────────────────────────────────────────────── */
   .btn {
-    @apply inline-flex items-center justify-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium transition-colors;
+    @apply inline-flex items-center justify-center gap-2 rounded-sm border-2 border-ink px-3 py-1.5 text-sm font-bold uppercase tracking-wide transition-transform;
+    box-shadow: var(--shadow-ink-sm);
+  }
+  /* `[FACT]` A comic button is PRESSED, not faded: the block shadow
+     collapses by the same distance the button moves. */
+  .btn:active {
+    transform: translate(3px, 3px);
+    box-shadow: none;
   }
   .btn-primary {
-    @apply btn bg-accent-500 text-white hover:bg-accent-600 disabled:bg-slate-300 disabled:cursor-not-allowed;
+    @apply btn bg-spot-green text-white hover:bg-accent-600 disabled:bg-slate-300 disabled:text-slate-500 disabled:cursor-not-allowed;
   }
   .btn-secondary {
-    @apply btn bg-slate-200 text-slate-900 hover:bg-slate-300 dark:bg-slate-700 dark:text-slate-100 dark:hover:bg-slate-600;
+    @apply btn bg-slate-200 text-slate-900 hover:bg-slate-300 dark:bg-slate-700 dark:text-slate-50 dark:hover:bg-slate-600;
   }
   .btn-danger {
-    @apply btn bg-red-500 text-white hover:bg-red-600;
+    @apply btn bg-spot-red text-white hover:brightness-95;
   }
   .card {
-    @apply rounded-lg border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-700 dark:bg-slate-800;
+    @apply rounded-sm border-2 border-ink bg-slate-50 p-4 text-slate-900 dark:bg-slate-800 dark:text-slate-50;
+    box-shadow: var(--shadow-ink);
   }
   .input {
-    @apply w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm shadow-sm focus:border-accent-500 focus:outline-none focus:ring-1 focus:ring-accent-500 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100;
+    @apply w-full rounded-sm border-2 border-ink bg-slate-50 px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-spot-blue dark:bg-slate-800 dark:text-slate-50;
   }
   .label {
-    @apply mb-1 block text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400;
+    @apply mb-1 block text-xs font-bold uppercase tracking-widest text-slate-600 dark:text-slate-300;
   }
   .pill {
-    @apply inline-flex items-center gap-1 rounded-full bg-slate-200 px-2 py-0.5 text-xs font-medium text-slate-700 dark:bg-slate-700 dark:text-slate-200;
+    @apply inline-flex items-center gap-1 rounded-full border-2 border-ink bg-spot-yellow px-2 py-0.5 text-xs font-bold text-slate-900;
+  }
+
+  /* ── the comic pieces ───────────────────────────────────────────────── */
+  /* A nav item. The border is ALWAYS there and transparent when the item
+     is not selected, so the selected item can be LIFTED by its ink block
+     without the row jumping. */
+  .tab {
+    @apply border-2 border-transparent;
+  }
+  .tab-active {
+    @apply border-ink shadow-ink-sm;
+  }
+  /* A narration box: the yellow caption a comic uses for the panel's
+     voice. Used for section headings and the status bar. */
+  .caption {
+    @apply inline-block rounded-sm border-2 border-ink bg-spot-yellow px-2 py-0.5 text-xs font-bold uppercase tracking-widest text-slate-900;
+    box-shadow: var(--shadow-ink-sm);
+  }
+  /* A speech bubble: a panel with a tail. The tail is a rotated
+     square, so it needs no image and no extra element. */
+  .speech {
+    @apply relative rounded-lg border-2 border-ink bg-slate-50 px-3 py-2 text-slate-900 dark:bg-slate-800 dark:text-slate-50;
+    box-shadow: var(--shadow-ink);
+  }
+  .speech::after {
+    content: '';
+    position: absolute;
+    left: 18px;
+    bottom: -11px;
+    width: 16px;
+    height: 16px;
+    background: inherit;
+    border-right: 2px solid rgb(var(--ink-rgb));
+    border-bottom: 2px solid rgb(var(--ink-rgb));
+    transform: rotate(45deg);
+  }
+  /* The newsprint shading: a dot grid, the way a comic shades a
+     background instead of painting it a flat grey. */
+  .halftone {
+    background-image: radial-gradient(rgb(var(--halftone-rgb) / 0.16) 1px, transparent 1.2px);
+    background-size: 7px 7px;
+  }
+  /* A starburst, for accents that are decoration rather than text.
+     `[FACT]` It is a `clip-path`, so it costs no element and no asset -
+     but it also clips the SHADOW, so it is only for flat shapes. */
+  .burst {
+    clip-path: polygon(
+      50% 0%,
+      61% 24%,
+      82% 8%,
+      79% 33%,
+      100% 38%,
+      80% 52%,
+      97% 68%,
+      74% 70%,
+      79% 94%,
+      60% 79%,
+      50% 100%,
+      40% 79%,
+      21% 94%,
+      26% 70%,
+      3% 68%,
+      20% 52%,
+      0% 38%,
+      21% 33%,
+      18% 8%,
+      39% 24%
+    );
   }
 }
