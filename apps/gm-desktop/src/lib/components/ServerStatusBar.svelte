@@ -11,17 +11,20 @@
 </script>
 
 <header
-  class="flex h-12 items-center justify-between border-b border-slate-200 bg-white px-4 dark:border-slate-700 dark:bg-slate-800"
+  class="flex h-12 items-center justify-between border-b-2 border-ink bg-slate-50 px-4 dark:bg-slate-800"
   data-testid="server-status-bar"
 >
   <div class="flex items-center gap-3 text-sm">
     <span
-      class="inline-block h-2.5 w-2.5 rounded-full"
+      class="inline-block h-2.5 w-2.5 rounded-full border border-ink"
       class:bg-accent-500={$server.running}
       class:bg-slate-400={!$server.running}
       data-testid="server-indicator"
     ></span>
-    <span class="font-medium">
+    <!-- `[FACT]` The running/stopped state is a comic caption: a yellow
+         box with a hard ink outline, the way a comic shouts the state
+         of the panel. -->
+    <span class="caption" data-testid="server-state-caption">
       {#if $server.running}{$catalog['dashboard.running']}{:else}{$catalog['dashboard.stopped']}{/if}
     </span>
     {#if $server.running}
