@@ -16,13 +16,21 @@
 //! - [`sha1`] — the digest Git names its objects by ✓.
 //! - [`object`] — what an object is ✓, how it is named ✓, and how the
 //!   structured kinds (tree ✓, commit ✓) are written down ✓.
+//! - [`zlib`] — the compression Git's objects are stored in ✓, written
+//!   here because nothing in the dependency tree can read it ✓.
+//! - [`odb`] — the **loose** object store ✓: where an object that is
+//!   not in a packfile lives ✓, and how it is read and written ✓.
 //!
 //! # What is still to come
 //!
-//! `[INFERENCE]` The lanes are ADR-0026 §3 ✓: the object layer (this
-//! module and the loose store ✓), the refs ✓, the packfiles ✓, the
-//! wire protocol ✓, the index and the working tree ✓, and the
+//! `[INFERENCE]` The lanes are ADR-0026 §3 ✓: the refs ✓, the packfiles
+//! ✓, the wire protocol ✓, the index and the working tree ✓, and the
 //! porcelain ✓.
+//!
+//! `[INFERENCE]` Until the packfiles exist ✓, an object that is not
+//! loose is **not found** ✓ rather than found wrong ✓.
 
 pub mod object;
+pub mod odb;
 pub mod sha1;
+pub mod zlib;
