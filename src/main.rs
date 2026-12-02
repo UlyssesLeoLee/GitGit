@@ -17,7 +17,6 @@ use gitgit::cli::{
     read_secret_value, Cli, CloudCommand, Command, GitaiCommand, GitaiTaskArgs, GitremoteCommand,
     KeyCommand,
 };
-use gitgit::cloud::CloudDisk;
 use gitgit::config::{
     Config, VaultBackend, DEFAULT_S3_BUCKET, DEFAULT_S3_ENDPOINT, DEFAULT_S3_REGION,
     DEFAULT_VAULT_FILE_ROOT, S3_ACCESS_KEY_ENV, S3_BUCKET_ENV, S3_ENDPOINT_ENV, S3_KEY_PREFIX_ENV,
@@ -494,24 +493,39 @@ async fn run_cloud(config: &Config, sub: CloudCommand) -> anyhow::Result<()> {
             bucket,
             region,
             prefix,
+            kind,
+            drive_folder,
         } => {
             let entry = cloud::CloudDiskEntry {
                 name: name.clone(),
-                endpoint,
-                bucket,
+                // `[FACT]` The endpoint and the bucket are empty for a
+                // Drive disk ✓ — it has a folder ✓ — and `validate`
+                // below asks each kind for what it actually needs ✓.
+                endpoint: endpoint.unwrap_or_default(),
+                bucket: bucket.unwrap_or_default(),
                 region,
                 prefix,
+                kind,
+                folder_id: drive_folder,
             };
             entry.validate()?;
             registry.disks.insert(name.clone(), entry);
             registry.save(&path)?;
             println!("connected {name}");
             println!("  registry: {}", path.display());
-            println!(
-                "  keys:     {} / {}",
-                cloud::access_key_env(&name),
-                cloud::secret_key_env(&name)
-            );
+            match kind {
+                cloud::DiskKind::S3 => println!(
+                    "  keys:     {} / {}",
+                    cloud::access_key_env(&name),
+                    cloud::secret_key_env(&name)
+                ),
+                cloud::DiskKind::Drive => println!(
+                    "  google:   {} / {} / {}",
+                    cloud::drive::google_client_id_env(&name),
+                    cloud::drive::google_client_secret_env(&name),
+                    cloud::drive::google_refresh_token_env(&name)
+                ),
+            }
             Ok(())
         }
         CloudCommand::List => {
@@ -519,13 +533,24 @@ async fn run_cloud(config: &Config, sub: CloudCommand) -> anyhow::Result<()> {
                 println!("(no cloud disks)");
             }
             for entry in registry.disks.values() {
-                println!(
-                    "{:<12} {}  bucket={}  prefix={}",
-                    entry.name,
-                    entry.endpoint,
-                    entry.bucket,
-                    entry.key_prefix()
-                );
+                // `[FACT]` A Drive disk has no endpoint and no bucket ✓ —
+                // it has a folder ✓ — so the line says what the disk
+                // actually is ✓ instead of printing two empty fields ✓.
+                match entry.kind {
+                    cloud::DiskKind::S3 => println!(
+                        "{:<12} s3     endpoint={}  bucket={}  prefix={}",
+                        entry.name,
+                        entry.endpoint,
+                        entry.bucket,
+                        entry.key_prefix()
+                    ),
+                    cloud::DiskKind::Drive => println!(
+                        "{:<12} drive  folder={}  prefix={}",
+                        entry.name,
+                        entry.folder_id.as_deref().unwrap_or("-"),
+                        entry.key_prefix()
+                    ),
+                }
             }
             Ok(())
         }
@@ -539,8 +564,7 @@ async fn run_cloud(config: &Config, sub: CloudCommand) -> anyhow::Result<()> {
         }
         CloudCommand::Backup { disk, repo } => {
             let entry = pick_disk(&registry, disk.as_deref())?;
-            let (access_key, secret_key) = registry.credentials_for(entry)?;
-            let disk = cloud::S3CloudDisk::connect(entry, &access_key, &secret_key).await?;
+            let disk = connect_disk(&registry, entry).await?;
             let names = match repo {
                 Some(name) => vec![name],
                 None => repo::store::list_repos(&config.repos_dir)?,
@@ -550,7 +574,7 @@ async fn run_cloud(config: &Config, sub: CloudCommand) -> anyhow::Result<()> {
             }
             for name in names {
                 let (meta, key) =
-                    cloud::backup::backup(&disk, &name, &config.repos_dir, &entry.name).await?;
+                    cloud::backup::backup(&*disk, &name, &config.repos_dir, &entry.name).await?;
                 println!("{name} -> {key}");
                 println!("  {} files, sha256 {}", meta.entries, meta.sha256);
             }
@@ -558,8 +582,7 @@ async fn run_cloud(config: &Config, sub: CloudCommand) -> anyhow::Result<()> {
         }
         CloudCommand::Snapshots { disk, repo } => {
             let entry = pick_disk(&registry, disk.as_deref())?;
-            let (access_key, secret_key) = registry.credentials_for(entry)?;
-            let disk = cloud::S3CloudDisk::connect(entry, &access_key, &secret_key).await?;
+            let disk = connect_disk(&registry, entry).await?;
             // The disk owns its key prefix ✓ — the listing is asked for the
             // snapshots in the disk's own namespace ✓, and the names it
             // prints are the names a restore takes ✓.
@@ -581,10 +604,9 @@ async fn run_cloud(config: &Config, sub: CloudCommand) -> anyhow::Result<()> {
         }
         CloudCommand::Restore { key, disk, repo } => {
             let entry = pick_disk(&registry, disk.as_deref())?;
-            let (access_key, secret_key) = registry.credentials_for(entry)?;
-            let disk = cloud::S3CloudDisk::connect(entry, &access_key, &secret_key).await?;
+            let disk = connect_disk(&registry, entry).await?;
             let outcome = cloud::backup::restore(
-                &disk,
+                &*disk,
                 &key,
                 repo.as_deref(),
                 &config.repos_dir,
@@ -608,6 +630,31 @@ async fn run_cloud(config: &Config, sub: CloudCommand) -> anyhow::Result<()> {
                 }
             }
             Ok(())
+        }
+    }
+}
+
+/// Connect to the disk the entry describes.
+///
+/// `[FACT]` Which implementation answers depends on the entry's kind ✓:
+/// an S3 disk speaks to a bucket ✓ and a Drive disk speaks to a Drive
+/// folder ✓. The credentials come from the environment either way ✓ —
+/// a Drive disk reads its three Google variables ✓, an S3 disk reads its
+/// two key variables ✓.
+async fn connect_disk(
+    registry: &cloud::CloudRegistry,
+    entry: &cloud::CloudDiskEntry,
+) -> anyhow::Result<Box<dyn cloud::CloudDisk>> {
+    match entry.kind {
+        cloud::DiskKind::S3 => {
+            let (access_key, secret_key) = registry.credentials_for(entry)?;
+            let disk = cloud::S3CloudDisk::connect(entry, &access_key, &secret_key).await?;
+            Ok(Box::new(disk))
+        }
+        cloud::DiskKind::Drive => {
+            let credentials = cloud::drive::credentials_from_env(&entry.name)?;
+            let disk = cloud::drive::DriveCloudDisk::connect(entry, credentials)?;
+            Ok(Box::new(disk))
         }
     }
 }

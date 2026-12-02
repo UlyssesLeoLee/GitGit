@@ -910,6 +910,8 @@ mod tests {
             bucket: crate::server::vault::test_support::BUCKET.to_string(),
             region: "us-east-1".to_string(),
             prefix: "gitgit/".to_string(),
+            kind: crate::cloud::DiskKind::S3,
+            folder_id: None,
         };
         let registry = crate::cloud::CloudRegistry {
             disks: std::collections::BTreeMap::from([(entry.name.clone(), entry.clone())]),

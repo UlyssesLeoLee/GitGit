@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 
+use crate::cloud::DiskKind;
 use crate::config::{VaultBackend, DEFAULT_BIND, DEFAULT_REPOS_DIR, DEFAULT_VAULT_FILE_ROOT};
 
 /// `gitgit` — a tiny local Git HTTP server (MVP).
@@ -180,17 +181,38 @@ pub enum CloudCommand {
         /// Short name used on the command line, e.g. `oss`.
         name: String,
         /// The endpoint URL, e.g. `https://oss-cn-hangzhou.aliyuncs.com`.
+        ///
+        /// `[FACT]` It is **not a required flag** ✓ — a Google Drive disk
+        /// has no endpoint ✓ — but an S3 disk must have one ✓, and that
+        /// check lives with the disk ✓ (`CloudDiskEntry::validate` ✓) ⇒
+        /// the error names the disk ✓ instead of the flag ✓.
         #[arg(long)]
-        endpoint: String,
+        endpoint: Option<String>,
         /// The bucket that holds the snapshots.
+        ///
+        /// `[FACT]` Not a required flag for the same reason as the
+        /// endpoint ✓ — a Drive disk has a **folder** ✓, not a bucket ✓.
         #[arg(long)]
-        bucket: String,
+        bucket: Option<String>,
         /// The region, for services that need one.
         #[arg(long, default_value = "us-east-1")]
         region: String,
         /// The key prefix every snapshot of this disk lives under.
         #[arg(long, default_value = "gitgit")]
         prefix: String,
+        /// Which kind of remote this disk is: `s3` or `drive`.
+        ///
+        /// `[FACT]` The default is `s3` ✓, so the command a user has
+        /// always typed keeps meaning what it meant ✓.
+        #[arg(long, default_value = "s3")]
+        kind: DiskKind,
+        /// The Google Drive folder that holds the snapshots.
+        ///
+        /// `[FACT]` A Drive disk needs this ✓ and needs neither an
+        /// endpoint nor a bucket ✓ — a bucket is a name ✓ and a Drive
+        /// folder id is an opaque string ✓.
+        #[arg(long)]
+        drive_folder: Option<String>,
     },
 
     /// List the connected cloud disks.
@@ -643,5 +665,67 @@ mod tests {
         // An empty standard input is the same kind of error.
         let err = resolve_secret_value(None, Some("\n".to_string())).unwrap_err();
         assert!(format!("{err}").contains("no value"), "got: {err}");
+    }
+
+    /// `[FACT]` The kind of a cloud disk defaults to `s3` ✓ — so the
+    /// command a user has always typed keeps meaning what it meant ✓ —
+    /// and a Drive disk is asked for by name ✓.
+    #[test]
+    fn the_cloud_disk_kind_defaults_to_s3() {
+        let cli = Cli::parse_from([
+            "gitgit",
+            "cloud",
+            "add",
+            "--endpoint",
+            "https://oss.example.invalid",
+            "--bucket",
+            "snaps",
+            "oss",
+        ]);
+        match cli.command {
+            Command::Cloud(CloudCommand::Add {
+                name,
+                kind,
+                drive_folder,
+                ..
+            }) => {
+                assert_eq!(name, "oss");
+                assert_eq!(kind, DiskKind::S3);
+                assert!(
+                    drive_folder.is_none(),
+                    "an S3 disk must not carry a Drive folder"
+                );
+            }
+            other => panic!("the cloud add command was not parsed: {other:?}"),
+        }
+    }
+
+    /// `[FACT]` A Drive disk carries the folder it lives in ✓ — and that
+    /// folder is an opaque id ✓, not a bucket name ✓.
+    #[test]
+    fn a_google_drive_disk_carries_its_folder() {
+        let cli = Cli::parse_from([
+            "gitgit",
+            "cloud",
+            "add",
+            "--kind",
+            "drive",
+            "--drive-folder",
+            "1AbC",
+            "drive",
+        ]);
+        match cli.command {
+            Command::Cloud(CloudCommand::Add {
+                name,
+                kind,
+                drive_folder,
+                ..
+            }) => {
+                assert_eq!(name, "drive");
+                assert_eq!(kind, DiskKind::Drive);
+                assert_eq!(drive_folder.as_deref(), Some("1AbC"));
+            }
+            other => panic!("the cloud add command was not parsed: {other:?}"),
+        }
     }
 }
