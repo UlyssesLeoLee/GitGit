@@ -132,12 +132,12 @@ mod tests {
     fn a_message_on_the_block_boundary_is_padded_correctly() {
         // 55 bytes: the length does not fit, so a whole extra block.
         assert_eq!(
-            sha1_hex(&vec![b'a'; 55]),
+            sha1_hex(&[b'a'; 55]),
             "c1c8bbdc22796e28c0e15163d20899b65621d65a"
         );
         // 56 bytes: the length fits exactly.
         assert_eq!(
-            sha1_hex(&vec![b'a'; 56]),
+            sha1_hex(&[b'a'; 56]),
             "c2db330f6083854c99d4b5bfb6e8f29f201be699"
         );
     }

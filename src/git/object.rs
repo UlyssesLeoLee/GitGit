@@ -124,7 +124,7 @@ fn sort_key(entry: &TreeEntry) -> Vec<u8> {
 
 /// The order Git writes a tree's entries in ✓.
 pub fn sorted(mut entries: Vec<TreeEntry>) -> Vec<TreeEntry> {
-    entries.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
+    entries.sort_by_key(sort_key);
     entries
 }
 
