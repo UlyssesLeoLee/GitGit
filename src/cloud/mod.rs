@@ -22,6 +22,23 @@
 //! rather than S3 ✓, so they are a V1 concern ✓ — a WebDAV client is a
 //! new protocol implementation ✓, while this one is a new *endpoint* ✓.
 //!
+//! `[FACT]` **Google Drive speaks neither S3 nor WebDAV** ✓, so it is a
+//! new protocol implementation ✓ — and it is implemented ✓, in
+//! [`drive`] ✓. The difference from S3 that matters is **versions** ✓:
+//! Drive keeps revisions for Google documents ✓, not for binary files ✓,
+//! so a snapshot on Drive has no version id ✓ and "restore the previous
+//! version of this object" does not exist there ✓. The rollback the
+//! product promises still works ✓, because it is not built on object
+//! versions ✓ — a restore replaces the repository ✓, and the safety
+//! snapshot taken **before** the replacement is another object ✓, stored
+//! under its own key ✓, restored by name ✓.
+//!
+//! `[FACT]` The Drive upload is **resumable** ✓: the simple media
+//! upload is refused above **5 MiB** ✓, and a snapshot of a repository
+//! with history crosses that line routinely ✓ ⇒ a backend that used the
+//! simple upload would fail on exactly the repositories a backup exists
+//! for ✓.
+//!
 //! # Where the credentials come from
 //!
 //! `[FACT]` **Only from the environment** ✓, never from a flag ✓ — the
@@ -33,6 +50,13 @@
 //! `GITGIT_CLOUD_<NAME>_SECRET_KEY` ✓; falling back to
 //! `GITGIT_CLOUD_ACCESS_KEY` / `GITGIT_CLOUD_SECRET_KEY` ✓ for a
 //! single-disk setup ✓.
+//!
+//! `[FACT]` A Google Drive disk reads three of its own ✓:
+//! `GITGIT_CLOUD_<NAME>_GOOGLE_CLIENT_ID` ✓,
+//! `GITGIT_CLOUD_<NAME>_GOOGLE_CLIENT_SECRET` ✓ and
+//! `GITGIT_CLOUD_<NAME>_GOOGLE_REFRESH_TOKEN` ✓ — an OAuth2 refresh
+//! token ✓, because a service account would have to sign a JWT ✓ and
+//! this repository has no crate that can sign one ✓.
 //!
 //! # What is *not* stored here
 //!
@@ -50,6 +74,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{GitGitError, Result};
 
 pub mod backup;
+pub mod drive;
 pub mod tar;
 
 /// The environment variable that holds the access key for the disk
@@ -69,7 +94,7 @@ pub const FALLBACK_ACCESS_KEY_ENV: &str = "GITGIT_CLOUD_ACCESS_KEY";
 pub const FALLBACK_SECRET_KEY_ENV: &str = "GITGIT_CLOUD_SECRET_KEY";
 
 /// The disk name as it appears in an environment variable name.
-fn env_suffix(name: &str) -> String {
+pub(crate) fn env_suffix(name: &str) -> String {
     name.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() {
@@ -86,6 +111,21 @@ fn env_suffix(name: &str) -> String {
 /// `[FACT]` It sits next to the remote registry ✓ (`.gitgit/remotes.json` ✓)
 /// and the vault root ✓, so the three concerns stay separable ✓.
 pub const CLOUDS_FILE_NAME: &str = "clouds.json";
+
+/// Which kind of remote a cloud disk is.
+///
+/// `[FACT]` The default is [`DiskKind::S3`] ✓, so a registry written
+/// before Drive existed still reads ✓ — it has no `kind` field ✓ and
+/// every entry in it was an S3 disk ✓.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum DiskKind {
+    /// An S3-compatible bucket ✓.
+    #[default]
+    S3,
+    /// A Google Drive folder ✓.
+    Drive,
+}
 
 /// One connected cloud disk.
 ///
@@ -105,6 +145,21 @@ pub struct CloudDiskEntry {
     /// The key prefix every snapshot of this disk lives under.
     #[serde(default = "default_prefix")]
     pub prefix: String,
+    /// Which kind of remote this disk is.
+    ///
+    /// `[FACT]` The default is S3 ✓ — a registry written before this
+    /// field existed has no `kind` ✓, and every disk in it was an S3
+    /// bucket ✓.
+    #[serde(default)]
+    pub kind: DiskKind,
+    /// The Google Drive **folder** that holds the snapshots ✓.
+    ///
+    /// `[FACT]` This is not the `bucket` field ✓: a bucket is a **name**
+    /// ✓ and a Drive folder id is an opaque string ✓ (`1AbC…`) ✓.
+    /// Putting one in the other would make "which directory was
+    /// searched" unreadable in an error message ✓.
+    #[serde(default)]
+    pub folder_id: Option<String>,
 }
 
 fn default_region() -> String {
@@ -158,21 +213,44 @@ impl CloudDiskEntry {
     }
 
     /// Reject a disk that could not possibly address an object.
+    ///
+    /// `[FACT]` The two kinds are checked **separately** ✓: an S3 disk
+    /// needs an endpoint and a bucket ✓, a Drive disk needs a folder id ✓
+    /// and needs neither of the other two ✓. Asking a Drive disk for an
+    /// endpoint would be asking for something that does not exist ✓.
     pub fn validate(&self) -> Result<()> {
         if self.name.trim().is_empty() {
             return Err(GitGitError::Cloud("a cloud disk needs a name".to_string()));
         }
-        if self.endpoint.trim().is_empty() {
-            return Err(GitGitError::Cloud(format!(
-                "the cloud disk {:?} has no endpoint",
-                self.name
-            )));
-        }
-        if self.bucket.trim().is_empty() {
-            return Err(GitGitError::Cloud(format!(
-                "the cloud disk {:?} has no bucket",
-                self.name
-            )));
+        match self.kind {
+            DiskKind::S3 => {
+                if self.endpoint.trim().is_empty() {
+                    return Err(GitGitError::Cloud(format!(
+                        "the cloud disk {:?} has no endpoint",
+                        self.name
+                    )));
+                }
+                if self.bucket.trim().is_empty() {
+                    return Err(GitGitError::Cloud(format!(
+                        "the cloud disk {:?} has no bucket",
+                        self.name
+                    )));
+                }
+            }
+            DiskKind::Drive => {
+                if self
+                    .folder_id
+                    .as_deref()
+                    .unwrap_or_default()
+                    .trim()
+                    .is_empty()
+                {
+                    return Err(GitGitError::Cloud(format!(
+                        "the cloud disk {:?} is a Google Drive disk but has no folder id",
+                        self.name
+                    )));
+                }
+            }
         }
         Ok(())
     }
@@ -535,6 +613,8 @@ mod tests {
             bucket: "snapshots".to_string(),
             region: default_region(),
             prefix: default_prefix(),
+            kind: DiskKind::S3,
+            folder_id: None,
         }
     }
 
