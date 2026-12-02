@@ -242,48 +242,85 @@ pub fn offset_text(seconds: i32) -> String {
 }
 
 /// The `+0900` form, read back ✓.
+///
+/// `[FACT]` The offset is **five bytes** ✓ — a sign ✓ and four digits
+/// ✓ — and it may not contain anything else ✓.
+///
+/// `[FACT]` The check is on **bytes** ✓, not on characters ✓: a
+/// malformed offset may come from a commit that was **tampered with** ✓,
+/// and slicing a string in the middle of a character **panics** ✓ ⇒ a
+/// commit on the wire could crash the reader ✓.
 pub fn parse_offset(text: &str) -> Option<i32> {
-    let (sign, digits) = match text.as_bytes().first()? {
-        b'+' => (1, &text[1..]),
-        b'-' => (-1, &text[1..]),
-        _ => return None,
-    };
-    if digits.len() != 4 {
+    let bytes = text.as_bytes();
+    if bytes.len() != 5 {
         return None;
     }
+    let sign = match bytes[0] {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return None,
+    };
+    if !bytes[1..].iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let digits = std::str::from_utf8(&bytes[1..]).ok()?;
     let hours: i32 = digits[..2].parse().ok()?;
     let minutes: i32 = digits[2..].parse().ok()?;
     Some(sign * (hours * 3600 + minutes * 60))
 }
 
-/// A commit ✓ — a tree, its parents, who made it, and the message ✓.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A commit ✓ — a header block ✓ and a message ✓.
+///
+/// `[FACT]` Both are kept **verbatim** ✓ — as **bytes** ✓, not as text
+/// ✓. Two reasons, and each of them costs an object's **id** ✓:
+///
+/// 1. `[FACT]` A commit may carry headers this module does not know ✓
+///    — `gpgsig` ✓, `mergetag` ✓, `encoding` ✓ — and a commit with a
+///    signature is **signed** ✓ ⇒ dropping the header drops the
+///    signature ✓ ⇒ the object's bytes change ✓ ⇒ **its id changes** ✓.
+/// 2. `[FACT]` A message is **bytes** ✓ ⇒ a message that is not UTF-8
+///    is still a message ✓ ⇒ replacing the bad bytes with U+FFFD
+///    changes the object's bytes ✓ ⇒ **its id changes** ✓.
+///
+/// `[INFERENCE]` So a commit that is read and written back is **the
+/// same bytes** ✓ — which is the only property that makes an object
+/// store safe to read from ✓.
 pub struct Commit {
-    /// The tree the commit points at ✓.
-    pub tree: String,
-    /// The parents ✓ — empty for the first commit ✓.
-    pub parents: Vec<String>,
-    /// Who wrote it ✓.
-    pub author: Signature,
-    /// Who committed it ✓.
-    pub committer: Signature,
-    /// The message ✓ — everything after the blank line ✓.
-    pub message: String,
+    /// The header block ✓ — every byte before the blank line ✓,
+    /// including the newline that ends it ✓.
+    pub header: Vec<u8>,
+    /// The message ✓ — the bytes after the blank line ✓.
+    pub message: Vec<u8>,
 }
 
 impl Commit {
+    /// A commit with the given fields ✓.
+    pub fn new(
+        tree: &str,
+        parents: &[String],
+        author: &Signature,
+        committer: &Signature,
+        message: &[u8],
+    ) -> Self {
+        let mut header = Vec::new();
+        header.extend_from_slice(format!("tree {tree}\n").as_bytes());
+        for parent in parents {
+            header.extend_from_slice(format!("parent {parent}\n").as_bytes());
+        }
+        header.extend_from_slice(format!("author {}\n", author.write()).as_bytes());
+        header.extend_from_slice(format!("committer {}\n", committer.write()).as_bytes());
+        Commit {
+            header,
+            message: message.to_vec(),
+        }
+    }
+
     /// The bytes of the commit ✓.
     pub fn write(&self) -> Vec<u8> {
-        let mut out = String::new();
-        out.push_str(&format!("tree {}\n", self.tree));
-        for parent in &self.parents {
-            out.push_str(&format!("parent {parent}\n"));
-        }
-        out.push_str(&format!("author {}\n", self.author.write()));
-        out.push_str(&format!("committer {}\n", self.committer.write()));
-        out.push('\n');
-        out.push_str(&self.message);
-        out.into_bytes()
+        let mut out = self.header.clone();
+        out.push(b'\n');
+        out.extend_from_slice(&self.message);
+        out
     }
 
     /// The id of the commit ✓.
@@ -293,53 +330,68 @@ impl Commit {
 
     /// Read a commit ✓.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
-        let text = String::from_utf8_lossy(bytes);
-        let (head, message) = text.split_once("\n\n").ok_or_else(|| {
-            GitGitError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "a commit has no message",
-            ))
-        })?;
-        let mut tree = None;
-        let mut parents = Vec::new();
-        let mut author = None;
-        let mut committer = None;
-        for line in head.lines() {
-            if let Some(value) = line.strip_prefix("tree ") {
-                tree = Some(value.trim().to_string());
-            } else if let Some(value) = line.strip_prefix("parent ") {
-                parents.push(value.trim().to_string());
-            } else if let Some(value) = line.strip_prefix("author ") {
-                author = Signature::parse(value);
-            } else if let Some(value) = line.strip_prefix("committer ") {
-                committer = Signature::parse(value);
+        // The header ends at the first blank line ✓ — the two newlines
+        // in a row ✓.
+        let split = bytes
+            .windows(2)
+            .position(|window| window == b"\n\n")
+            .ok_or_else(|| {
+                GitGitError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "a commit has no message",
+                ))
+            })?;
+        Ok(Commit {
+            // The header keeps the newline that ends it ✓.
+            header: bytes[..split + 1].to_vec(),
+            message: bytes[split + 2..].to_vec(),
+        })
+    }
+
+    /// The tree the commit points at ✓.
+    pub fn tree(&self) -> Option<String> {
+        self.header_value("tree ")
+    }
+
+    /// The parents ✓ — empty for the first commit ✓.
+    pub fn parents(&self) -> Vec<String> {
+        self.header_values("parent ")
+    }
+
+    /// Who wrote it ✓.
+    pub fn author(&self) -> Option<Signature> {
+        self.header_signature("author ")
+    }
+
+    /// Who committed it ✓.
+    pub fn committer(&self) -> Option<Signature> {
+        self.header_signature("committer ")
+    }
+
+    /// The value of the first header called `name` ✓.
+    fn header_value(&self, name: &str) -> Option<String> {
+        self.header_values(name).into_iter().next()
+    }
+
+    /// Every header called `name` ✓ and its value ✓.
+    fn header_values(&self, name: &str) -> Vec<String> {
+        let prefix = name.as_bytes();
+        self.header
+            .split(|byte| *byte == b'\n')
+            .filter_map(|line| line.strip_prefix(prefix))
+            .map(|value| String::from_utf8_lossy(value).trim().to_string())
+            .collect()
+    }
+
+    /// The signature in the first header called `name` ✓.
+    fn header_signature(&self, name: &str) -> Option<Signature> {
+        let prefix = name.as_bytes();
+        for line in self.header.split(|byte| *byte == b'\n') {
+            if let Some(value) = line.strip_prefix(prefix) {
+                return Signature::parse(&String::from_utf8_lossy(value));
             }
         }
-        let tree = tree.ok_or_else(|| {
-            GitGitError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "a commit has no tree",
-            ))
-        })?;
-        let author = author.ok_or_else(|| {
-            GitGitError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "a commit has no author",
-            ))
-        })?;
-        let committer = committer.ok_or_else(|| {
-            GitGitError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "a commit has no committer",
-            ))
-        })?;
-        Ok(Commit {
-            tree,
-            parents,
-            author,
-            committer,
-            message: message.to_string(),
-        })
+        None
     }
 }
 
@@ -433,27 +485,87 @@ mod tests {
     /// `[FACT]` A commit round-trips ✓.
     #[test]
     fn a_commit_round_trips() {
-        let commit = Commit {
-            tree: "4b825dc642cb6eb9a060e54bf8d69288fbee4904".to_string(),
-            parents: vec!["1111111111111111111111111111111111111111".to_string()],
-            author: Signature {
-                name: "Ulysses".to_string(),
-                email: "ulysses@example.invalid".to_string(),
-                when_unix: 1_700_000_000,
-                offset_seconds: 0,
-            },
-            committer: Signature {
-                name: "Ulysses".to_string(),
-                email: "ulysses@example.invalid".to_string(),
-                when_unix: 1_700_000_000,
-                offset_seconds: 0,
-            },
-            message: "the first commit\n".to_string(),
+        let signature = Signature {
+            name: "Ulysses".to_string(),
+            email: "ulysses@example.invalid".to_string(),
+            when_unix: 1_700_000_000,
+            offset_seconds: 0,
         };
+        let commit = Commit::new(
+            "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+            &["1111111111111111111111111111111111111111".to_string()],
+            &signature,
+            &signature,
+            b"the first commit\n",
+        );
         let bytes = commit.write();
-        assert_eq!(Commit::parse(&bytes).unwrap(), commit);
+        let read = Commit::parse(&bytes).unwrap();
+        assert_eq!(read.header, commit.header);
+        assert_eq!(read.message, commit.message);
+        assert_eq!(read.id(), commit.id());
+        assert_eq!(
+            read.tree().as_deref(),
+            Some("4b825dc642cb6eb9a060e54bf8d69288fbee4904")
+        );
+        assert_eq!(read.parents().len(), 1);
+        assert_eq!(read.author(), Some(signature));
     }
 
+    /// `[FACT]` A commit may carry a header this module does not know
+    /// — `gpgsig` is the one that matters, because it carries the
+    /// **signature**. Reading such a commit and writing it back must
+    /// give **the same bytes**, or the object changes and its id
+    /// changes — which would mean the repository is a different
+    /// repository.
+    #[test]
+    fn a_commit_with_an_unknown_header_keeps_its_bytes() {
+        let raw = b"tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n\
+author Ulysses <ulysses@example.invalid> 1700000000 +0900\n\
+committer Ulysses <ulysses@example.invalid> 1700000000 +0900\n\
+gpgsig -----BEGIN PGP SIGNATURE-----\n\
+ \n\
+ iQIzBAABCgAdFiEE\n\
+ -----END PGP SIGNATURE-----\n\
+\n\
+the message\n";
+        let commit = Commit::parse(raw).unwrap();
+        assert_eq!(commit.write(), raw.to_vec(), "the bytes changed");
+        assert_eq!(commit.id(), object_id(ObjectKind::Commit, raw));
+        assert!(
+            commit.header.windows(6).any(|window| window == b"gpgsig"),
+            "the signature header was dropped"
+        );
+    }
+
+    /// `[FACT]` A message is **bytes** — one that is not UTF-8 is still
+    /// a message. Replacing the bad bytes would change the object and
+    /// its id.
+    #[test]
+    fn a_commit_with_a_message_that_is_not_utf8_keeps_its_bytes() {
+        let mut raw = b"tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n\
+author Ulysses <ulysses@example.invalid> 1700000000 +0000\n\
+committer Ulysses <ulysses@example.invalid> 1700000000 +0000\n\
+\n\
+"
+        .to_vec();
+        raw.extend_from_slice(&[0xff, 0xfe, b'x']);
+        let commit = Commit::parse(&raw).unwrap();
+        assert_eq!(commit.write(), raw, "the bytes changed");
+        assert_eq!(commit.id(), object_id(ObjectKind::Commit, &raw));
+    }
+
+    /// `[FACT]` A malformed offset must not **panic** — a commit on the
+    /// wire can be tampered with, and a reader that panics on it is a
+    /// reader that can be crashed by whoever sends it.
+    #[test]
+    fn a_malformed_offset_is_refused_rather_than_panicking() {
+        assert_eq!(parse_offset("+0900"), Some(9 * 3600));
+        assert_eq!(parse_offset("-0530"), Some(-(5 * 3600 + 30 * 60)));
+        assert_eq!(parse_offset("+a\u{e9}a"), None);
+        assert_eq!(parse_offset("+090"), None);
+        assert_eq!(parse_offset("0900"), None);
+        assert_eq!(parse_offset(""), None);
+    }
     // ── the oracle: real Git, right here ────────────────────────────────────
     //
     // `[FACT]` ADR-0026 §2 ✓: real Git stays in the **tests** ✓, as the
