@@ -58,8 +58,31 @@ pub fn service_announcement(service: &str) -> Vec<u8> {
 /// - `ofs-delta` ✓ — a delta may name its base by offset ✓;
 /// - `side-band-64k` ✓ — the pack travels inside side-band packets ✓;
 /// - `agent=…` ✓ — the server says who it is ✓.
-pub const CAPABILITIES: &str =
+pub const UPLOAD_CAPABILITIES: &str =
     "multi_ack multi_ack_detailed thin-pack ofs-delta side-band-64k agent=gitgit";
+
+/// The capabilities **receive-pack** advertises ✓.
+///
+/// `[FACT]` The two services have **different** capability lists ✓:
+/// `multi_ack` is upload-pack's ✓, and `report-status` ✓ `delete-refs` ✓
+/// `atomic` ✓ `quiet` are receive-pack's ✓.
+///
+/// `[INFERENCE]` Advertising a capability the service does not have is a
+/// promise the client will rely on ✓ so the list must be **that service's** ✓.
+///
+/// `[FACT]` The receive-pack side is **still git's binary** ✓ — so its list
+/// is the one git understands ✓ — and it shrinks when this repository
+/// implements its own ✓ (ADR-0026's G4 lane ✓).
+pub const RECEIVE_CAPABILITIES: &str =
+    "report-status report-status-v2 delete-refs side-band-64k ofs-delta atomic quiet agent=gitgit";
+
+/// The capabilities of one service ✓.
+fn capabilities_for(service: &str) -> &'static str {
+    match service {
+        "git-receive-pack" => RECEIVE_CAPABILITIES,
+        _ => UPLOAD_CAPABILITIES,
+    }
+}
 
 /// The advertisement for one service ✓.
 ///
@@ -68,7 +91,8 @@ pub const CAPABILITIES: &str =
 /// refs still gets one line ✓ — a zero id with the name
 /// `capabilities^{}` ✓ — because that is how a client learns the server
 /// is alive and what it can do ✓.
-pub fn advertise(refs: &[(String, String)], capabilities: &str) -> Vec<u8> {
+pub fn advertise(service: &str, refs: &[(String, String)]) -> Vec<u8> {
+    let capabilities = capabilities_for(service);
     let mut out = Vec::new();
     if refs.is_empty() {
         let mut line = Vec::new();
@@ -108,10 +132,10 @@ pub fn advertise(refs: &[(String, String)], capabilities: &str) -> Vec<u8> {
 /// `[FACT]` A repository with **no** refs gets one line only ✓ — a zero id
 /// with the name `capabilities^{}` ✓ — and no `HEAD` ✓, because
 /// an unborn branch has no id ✓.
-pub fn advertise_repo(refs: &Refs) -> Result<Vec<u8>> {
+pub fn advertise_repo(service: &str, refs: &Refs) -> Result<Vec<u8>> {
     let mut list = refs.all_refs()?;
     let head = refs.head()?;
-    let mut capabilities = String::from(CAPABILITIES);
+    let mut capabilities = String::from(capabilities_for(service));
     if let Some((target, id)) = head {
         capabilities.push_str(" symref=HEAD:");
         capabilities.push_str(&target);
@@ -119,7 +143,7 @@ pub fn advertise_repo(refs: &Refs) -> Result<Vec<u8>> {
         list.push(("HEAD".to_string(), id));
     }
     list.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(advertise(&list, &capabilities))
+    Ok(advertise(service, &list))
 }
 
 /// Read one packet from `bytes` ✓.
@@ -219,7 +243,7 @@ mod tests {
                 "2222222222222222222222222222222222222222".to_string(),
             ),
         ];
-        let bytes = advertise(&refs, CAPABILITIES);
+        let bytes = advertise("git-upload-pack", &refs);
         let mut at = 0usize;
         // The first ref ✓.
         let first = read_pkt_line(&bytes, &mut at).unwrap().unwrap();
@@ -247,11 +271,27 @@ mod tests {
         assert!(read_pkt_line(&bytes, &mut at).unwrap().is_none());
     }
 
+    /// `[FACT]` The two services advertise **different** capabilities ✓:
+    /// `multi_ack` is upload-pack's ✓, `report-status` is receive-pack's ✓.
+    #[test]
+    fn each_service_advertises_its_own_capabilities() {
+        let refs = vec![(
+            "refs/heads/main".to_string(),
+            "1111111111111111111111111111111111111111".to_string(),
+        )];
+        let upload = String::from_utf8_lossy(&advertise("git-upload-pack", &refs)[..]).to_string();
+        let receive =
+            String::from_utf8_lossy(&advertise("git-receive-pack", &refs)[..]).to_string();
+        assert!(upload.contains("multi_ack_detailed"), "got: {upload}");
+        assert!(!receive.contains("multi_ack"), "got: {receive}");
+        assert!(receive.contains("report-status"), "got: {receive}");
+    }
+
     /// `[FACT]` An empty repository still gets one line ✓ — a zero id
     /// with the name `capabilities^{}` ✓.
     #[test]
     fn an_empty_repository_still_answers() {
-        let bytes = advertise(&[], CAPABILITIES);
+        let bytes = advertise("git-upload-pack", &[]);
         let text = String::from_utf8_lossy(&bytes);
         assert!(
             text.contains("0000000000000000000000000000000000000000 capabilities^{}"),
@@ -311,7 +351,7 @@ mod tests {
 
         // What this module advertises ✓ — over the **same** repository ✓.
         let refs = Refs::open(&repo.join(".git"));
-        let ours = advertise_repo(&refs).unwrap();
+        let ours = advertise_repo("git-upload-pack", &refs).unwrap();
 
         // The ref lines have to be the same ✓ (the capabilities may
         // differ ✓ — git says what it does ✓, we say what we do ✓).

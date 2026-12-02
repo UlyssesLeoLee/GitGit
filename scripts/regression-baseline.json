@@ -9,8 +9,8 @@
     "os": "Windows 11 (git-bash + PowerShell 5.1)"
   },
   "ut": {
-    "expectedTotal": 533,
-    "expectedPassed": 533,
+    "expectedTotal": 535,
+    "expectedPassed": 535,
     "expectedFailed": 0,
     "expectedIgnored": 0,
     "ignoredTest": "(none — the two vault end-to-end tests start the object store in-process, so they are no longer #[ignore])",
@@ -34,9 +34,9 @@
       "credentials::tests": 4,
     "git::object": 11,
     "git::pack": 6,
-    "git::protocol": 5,
+    "git::protocol": 6,
     "git::odb": 6,
-    "git::refs": 12,
+    "git::refs": 13,
     "git::sha1": 3,
     "git::zlib": 6,
       "objectstore::sigv4": 19,

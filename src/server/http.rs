@@ -226,7 +226,7 @@ async fn serve_info_refs(state: &AppState, name: &str, service: &str) -> Respons
     // carry it ✓ (the HTTP layer adds it ✓), and the bytes are the same
     // either way ✓.
     let refs = crate::git::refs::Refs::open(&repo);
-    let mut body = match crate::git::protocol::advertise_repo(&refs) {
+    let mut body = match crate::git::protocol::advertise_repo(service, &refs) {
         Ok(body) => body,
         Err(e) => {
             tracing::error!(error = %e, "failed to advertise the repository's refs");

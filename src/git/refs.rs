@@ -45,42 +45,6 @@ pub struct Refs {
     git_dir: PathBuf,
 }
 
-/// Walk the loose refs under `root` ✓.
-///
-/// `[FACT]` A ref's name is its path under `refs/` ✓ with a `refs/`
-/// prefix ✓ — `refs/heads/main` ✓ ⇒ and the file holds one id ✓.
-/// `[FACT]` A `.lock` file is **not** a ref ✓ — it is git's own lock ✓
-/// ⇒ it is skipped ✓.
-fn walk_refs(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) -> Result<()> {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(GitGitError::Io(e)),
-    };
-    for entry in entries {
-        let entry = entry?;
-        let path = entry.path();
-        if path.is_dir() {
-            walk_refs(root, &path, out)?;
-            continue;
-        }
-        let file_name = entry.file_name();
-        let file_name = file_name.to_string_lossy();
-        if file_name.ends_with(".lock") {
-            continue;
-        }
-        let relative = path.strip_prefix(root).unwrap_or(&path);
-        let name = format!("refs/{}", relative.to_string_lossy().replace('\\', "/"));
-        let raw = std::fs::read_to_string(&path)?;
-        let id = raw.trim().to_string();
-        if id.is_empty() {
-            continue;
-        }
-        out.push((name, id));
-    }
-    Ok(())
-}
-
 /// A ref name that must never become a path ✓.
 fn bad_name(message: &str) -> GitGitError {
     GitGitError::Io(std::io::Error::new(
@@ -135,6 +99,53 @@ impl Refs {
         }
     }
 
+    /// Walk the loose refs under `root` ✓.
+    ///
+    /// `[FACT]` A ref's name is its path under `refs/` ✓ with a `refs/`
+    /// prefix ✓ — `refs/heads/main` ✓ ⇒ and the file holds one id ✓.
+    /// `[FACT]` A `.lock` file is **not** a ref ✓ — it is git's own lock ✓
+    /// ⇒ it is skipped ✓.
+    fn walk_refs(&self, root: &Path, dir: &Path, out: &mut Vec<(String, String)>) -> Result<()> {
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(GitGitError::Io(e)),
+        };
+        for entry in entries {
+            let entry = entry?;
+            let path = entry.path();
+            if path.is_dir() {
+                self.walk_refs(root, &path, out)?;
+                continue;
+            }
+            let file_name = entry.file_name();
+            let file_name = file_name.to_string_lossy();
+            if file_name.ends_with(".lock") {
+                continue;
+            }
+            let relative = path.strip_prefix(root).unwrap_or(&path);
+            let name = format!("refs/{}", relative.to_string_lossy().replace('\\', "/"));
+            let raw = std::fs::read_to_string(&path)?;
+            let id = raw.trim().to_string();
+            if id.is_empty() {
+                continue;
+            }
+            if let Some(target) = id.strip_prefix("ref: ") {
+                // `[FACT]` A loose ref may itself be **symbolic** ✓ (a
+                // `git symbolic-ref` alias ✓) ⇒ its text is a pointer ✓,
+                // not an object id ✓ ⇒ advertising that text would tell the
+                // client to look for an object that does not exist ✓.
+                let resolved = self.resolve_symbolic(target.trim(), 0)?;
+                if let Some(resolved) = resolved {
+                    out.push((name, resolved));
+                }
+                continue;
+            }
+            out.push((name, id));
+        }
+        Ok(())
+    }
+
     /// What `HEAD` points at ✓ — the branch's name ✓ and its id ✓.
     ///
     /// `[FACT]` `HEAD` is either a **symbolic** ref ✓ (`ref: refs/heads/main` ✓)
@@ -159,6 +170,34 @@ impl Refs {
         }
     }
 
+    /// Follow a ref that may itself be **symbolic** ✓.
+    ///
+    /// `[FACT]` A ref file may hold `ref: <other>` ✓ ⇒ the id it points
+    /// at is the **target's** id ✓ ⇒ following it needs a bound ✓ (a
+    /// chain that points at itself would otherwise never end ✓).
+    pub fn resolve_symbolic(&self, name: &str, depth: u32) -> Result<Option<String>> {
+        if depth > 16 {
+            return Ok(None);
+        }
+        let path = self.loose_path(name);
+        if path.is_file() {
+            let raw = std::fs::read_to_string(&path)?;
+            let text = raw.trim();
+            if let Some(target) = text.strip_prefix("ref: ") {
+                return self.resolve_symbolic(target.trim(), depth + 1);
+            }
+            if text.is_empty() {
+                return Ok(None);
+            }
+            return Ok(Some(text.to_string()));
+        }
+        Ok(self
+            .packed_refs()?
+            .into_iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, id)| id))
+    }
+
     /// Every ref in this repository ✓ — the name and the id ✓.
     ///
     /// `[FACT]` The loose refs come first ✓ — they **win** over a packed
@@ -169,7 +208,7 @@ impl Refs {
         let mut out: Vec<(String, String)> = Vec::new();
         let refs_root = self.git_dir.join("refs");
         if refs_root.is_dir() {
-            walk_refs(&refs_root, &refs_root, &mut out)?;
+            self.walk_refs(&refs_root, &refs_root, &mut out)?;
         }
         // A loose ref wins over a packed one with the same name ✓.
         for (name, id) in self.packed_refs()? {
@@ -525,6 +564,34 @@ mod tests {
         assert_eq!(
             refs.resolve("refs/heads/main").unwrap(),
             Some("2222222222222222222222222222222222222222".to_string())
+        );
+    }
+
+    /// `[FACT]` A loose ref may itself be **symbolic** ✓ — a
+    /// `git symbolic-ref` alias ✓ — and then its text is a
+    /// pointer ✓ not an object id ✓ — so advertising that text
+    /// would send the client after an object that does not exist ✓.
+    #[test]
+    fn a_symbolic_loose_ref_is_advertised_as_the_id_it_points_at() {
+        let dir = unique_temp("symbolic");
+        let git_dir = dir.join(".git");
+        std::fs::create_dir_all(git_dir.join("refs/heads")).unwrap();
+        std::fs::create_dir_all(git_dir.join("refs/test")).unwrap();
+        std::fs::write(
+            git_dir.join("refs/heads/main"),
+            "1111111111111111111111111111111111111111\n",
+        )
+        .unwrap();
+        std::fs::write(git_dir.join("refs/test/alias"), "ref: refs/heads/main\n").unwrap();
+        let refs = Refs::open(&git_dir);
+        let all = refs.all_refs().unwrap();
+        let alias = all
+            .iter()
+            .find(|(name, _)| name == "refs/test/alias")
+            .unwrap();
+        assert_eq!(
+            alias.1, "1111111111111111111111111111111111111111",
+            "the symbolic ref was advertised as its pointer"
         );
     }
 
