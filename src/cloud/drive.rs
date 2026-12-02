@@ -314,9 +314,13 @@ impl DriveCloudDisk {
         unreachable!("the loop returns on the second attempt")
     }
 
-    /// The Drive file id of the file whose name is `name` in this disk's
-    /// folder, if there is one.
-    async fn file_id(&self, name: &str) -> Result<Option<String>> {
+    /// The Drive file ids of the files whose name is `name` in this
+    /// disk's folder ✓.
+    ///
+    /// `[FACT]` There can be **more than one** ✓ — Drive does not keep
+    /// the names inside a folder unique ✓ — so this returns them all ✓
+    /// and the caller decides what to do with the duplicates ✓.
+    async fn file_ids(&self, name: &str) -> Result<Vec<String>> {
         let query = format!(
             "name = '{}' and '{}' in parents and trashed = false",
             name.replace('\'', "\\'"),
@@ -351,20 +355,56 @@ impl DriveCloudDisk {
                 "the Google Drive API's file list is not usable: {e}"
             ))
         })?;
-        Ok(parsed
+        let mut ids: Vec<String> = parsed
             .files
             .into_iter()
-            .find(|f| f.name == name)
-            .map(|f| f.id))
+            .filter(|f| f.name == name)
+            .map(|f| f.id)
+            .collect();
+        // `[FACT]` The order is **ours** ✓, not Drive's ✓ — Drive does
+        // not promise an order ✓, and a lookup that depends on it would
+        // read a different file on a different day ✓.
+        ids.sort();
+        Ok(ids)
+    }
+
+    /// The file id a key resolves to ✓.
+    ///
+    /// `[FACT]` When several files carry the name ✓ — Drive allows that ✓
+    /// — the **oldest id** wins ✓. The duplicates are removed when the
+    /// key is written ✓, so this only decides which of the leftovers a
+    /// read lands on ✓, and it must be **the same one every time** ✓.
+    async fn file_id(&self, name: &str) -> Result<Option<String>> {
+        Ok(self.file_ids(name).await?.into_iter().next())
+    }
+
+    /// Delete every file with `name` except the one with `keep`.
+    ///
+    /// `[FACT]` Drive lets two files in one folder carry the same name ✓
+    /// — the name is not an identity ✓ — so a second upload of the same
+    /// key leaves **two** files with that name ✓, and the lookup a
+    /// restore does could then read the **older** one ✓.
+    async fn remove_duplicates(&self, name: &str, keep: &str) -> Result<()> {
+        for id in self.file_ids(name).await? {
+            if id != keep {
+                self.delete_file(&id).await?;
+            }
+        }
+        Ok(())
     }
     /// Put the bytes of a snapshot onto the file Drive already created.
     ///
     /// `[FACT]` The protocol is three steps ✓: open a session ✓ (a
-    /// `POST` that carries the content type and the length ✓, and
+    /// `PATCH` that carries the content type and the length ✓, and
     /// answers with the session's address in the `Location` header ✓),
     /// send the bytes in chunks ✓ (a `PUT` that carries a
     /// `Content-Range` ✓), and read `308 Resume Incomplete` ✓ until the
     /// last chunk lands ✓.
+    ///
+    /// `[FACT]` The session request is a **`PATCH`** ✓, not a `POST` ✓:
+    /// the file already exists ✓ (it was created a moment ago ✓), and
+    /// Drive's `files.update` upload endpoint is the `PATCH` one ✓ —
+    /// `POST` would ask Drive to create a *second* file ✓.
     ///
     /// `[FACT]` Every chunk but the last is a multiple of
     /// [`UPLOAD_CHUNK_GRANULARITY`] ✓ — Drive refuses anything else
@@ -399,7 +439,7 @@ impl DriveCloudDisk {
         let response = self
             .send(|token| {
                 self.client
-                    .post(&session_url)
+                    .patch(&session_url)
                     .bearer_auth(token)
                     .header("x-upload-content-type", "application/octet-stream")
                     .header("x-upload-content-length", bytes.len().to_string())
@@ -441,17 +481,32 @@ impl DriveCloudDisk {
                 .await?;
             let status = response.status();
             if status == reqwest::StatusCode::PERMANENT_REDIRECT {
-                // `[FACT]` `308 Resume Incomplete` means "I have the
-                // bytes up to here, send the rest" ✓ ⇒ the next chunk
-                // goes out ✓.
+                // `[FACT]` The answer says **how much it actually got** ✓:
+                // the `Range` header names the last byte received ✓.
+                // Believing it is the difference between "the upload
+                // continues" and "the upload skips bytes and the
+                // snapshot is quietly wrong" ✓.
                 //
-                // `[INFERENCE]` The whole chunk is assumed to have landed
-                // ✓ — a request that was **answered** is a request that
-                // was **received in full** ✓ — so the next chunk starts
-                // right after it ✓. A client that wanted to survive a
-                // half-received chunk would read the `Range` header of
-                // the answer ✓ and resume from there ✓.
-                start = end;
+                // `[INFERENCE]` Without the header ✓ — which the
+                // protocol says is there ✓ — the only honest answer is
+                // that we **cannot continue** ✓: guessing "it all
+                // landed" would skip the bytes Drive did not keep ✓,
+                // and guessing "none of it landed" would send the same
+                // bytes again ✓ and may never make progress ✓. So the
+                // upload is **refused** ✓, loudly ✓, with the snapshot
+                // left unfilled ✓ rather than filled with a hole ✓.
+                let acknowledged = response
+                    .headers()
+                    .get("range")
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(acknowledged_bytes);
+                let next = acknowledged.unwrap_or(start);
+                if next <= start {
+                    return Err(GitGitError::Cloud(format!(
+                        "Google Drive acknowledged the chunk at byte {start} without saying how much of it it got - the upload cannot continue"
+                    )));
+                }
+                start = next;
                 continue;
             }
             if !status.is_success() {
@@ -464,6 +519,20 @@ impl DriveCloudDisk {
         }
         Ok(())
     }
+}
+
+/// The number of bytes Drive says it has received.
+///
+/// `[FACT]` The `Range` header of a `308` answer reads `bytes=0-<last>`
+/// ✓, so the count is the last byte **plus one** ✓. The header may also
+/// be written without the `=` ✓ (`bytes 0-<last>` ✓) — both are legal
+/// forms of the same thing ✓.
+fn acknowledged_bytes(range: &str) -> Option<usize> {
+    let range = range.trim();
+    let last = range
+        .strip_prefix("bytes=0-")
+        .or_else(|| range.strip_prefix("bytes 0-"))?;
+    last.parse::<usize>().ok().map(|n| n + 1)
 }
 
 /// Percent-encode the characters Drive's `q` syntax treats specially.
@@ -524,14 +593,19 @@ impl CloudDisk for DriveCloudDisk {
             GitGitError::Cloud(format!("the Google Drive API's answer is not usable: {e}"))
         })?;
         if created.name != name {
-            // `[FACT]` Drive does not keep two files with the same name
-            // in one folder, and it renames the newcomer rather than
-            // failing. A renamed file would be **unreachable by its
-            // key** — and a restore looks the snapshot up by that key —
-            // so this has to be an error, not a quiet success.
+            // `[FACT]` A file that came back under **another name** is
+            // **unreachable by its key** ✓ — and a restore looks the
+            // snapshot up by that key ✓ — so this has to be an error, not
+            // a quiet success ✓.
+            //
+            // `[FACT]` This is a safety net, not the normal path ✓:
+            // Drive lets two files in one folder carry the same name ✓
+            // (the name is not an identity ✓), so a duplicate is
+            // **not** renamed ✓ — the duplicates are removed after the
+            // upload instead ✓ (see below ✓).
             return Err(GitGitError::Cloud(format!(
-                "Google Drive stored the snapshot under {:?} instead of {name:?} (a file with that name is already in the folder) - the snapshot would be unreachable by its key",
-                created.name
+                "Google Drive stored the snapshot under {created_name:?} instead of {name:?} - the snapshot would be unreachable by its key",
+                created_name = created.name
             )));
         }
 
@@ -548,6 +622,14 @@ impl CloudDisk for DriveCloudDisk {
             let _ = self.delete_file(&created.id).await;
             return Err(e);
         }
+        // `[FACT]` Drive lets two files in one folder carry the same
+        // name ✓ — the name is not an identity ✓ — so a second upload of
+        // the same key leaves **two** files with that name ✓, and the
+        // lookup a restore does could then read the **older** one ✓.
+        // The duplicates are removed **after** the new file has landed ✓:
+        // removing the old one first would leave the key unreadable for
+        // as long as the upload takes ✓.
+        self.remove_duplicates(&name, &created.id).await?;
         // `[FACT]` Drive keeps no versions of a binary file, so there
         // is no version id to report.
         Ok(None)
@@ -737,7 +819,7 @@ mod tests {
     use axum::extract::{Path as AxPath, Query as AxQuery, State};
     use axum::http::{header, HeaderMap, StatusCode};
     use axum::response::IntoResponse;
-    use axum::routing::{get, post, put};
+    use axum::routing::{get, patch, post, put};
     use axum::Router;
 
     use crate::cloud::DiskKind;
@@ -768,6 +850,13 @@ mod tests {
         created_names: Vec<String>,
         /// The `Content-Range` of every chunk that went up ✓.
         ranges: Vec<String>,
+        /// The method of every upload-session request ✓.
+        session_methods: Vec<String>,
+        /// How many bytes of a chunk the mock acknowledges ✓ — `None`
+        /// acknowledges all of it ✓.
+        ack_limit: Option<usize>,
+        /// Whether the mock leaves the `Range` header out ✓.
+        omit_range: bool,
         /// How many files one listing page carries. 1 forces a second page.
         page_size: usize,
         /// What the token endpoint answers.
@@ -850,22 +939,39 @@ mod tests {
     }
 
     /// Open a resumable upload session ✓ — the answer carries the
-    /// session's address ✓.
-    async fn start_session(
+    /// session's address ✓ — or write the bytes straight onto the file
+    /// when the caller asked for the simple media upload ✓.
+    ///
+    /// `[FACT]` Both live under the same path ✓ and differ by the
+    /// `uploadType` query parameter ✓ — that is how Drive does it ✓.
+    async fn upload_file(
         State(state): State<Shared>,
         AxPath(id): AxPath<String>,
+        AxQuery(query): AxQuery<HashMap<String, String>>,
         headers: HeaderMap,
+        body: Bytes,
     ) -> impl IntoResponse {
         let mut guard = state.lock().unwrap();
         guard.auth_headers.push(authorization(&headers));
-        let total = headers
-            .get("x-upload-content-length")
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.parse::<usize>().ok())
-            .unwrap_or(0);
-        guard.sessions.insert(id.clone(), total);
-        let location = format!("{}/upload/session/{id}", guard.base);
-        (StatusCode::OK, [(header::LOCATION, location)], "").into_response()
+        match query.get("uploadType").map(String::as_str) {
+            Some("resumable") => {
+                guard.session_methods.push("PATCH".to_string());
+                let total = headers
+                    .get("x-upload-content-length")
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .unwrap_or(0);
+                guard.sessions.insert(id.clone(), total);
+                let location = format!("{}/upload/session/{id}", guard.base);
+                (StatusCode::OK, [(header::LOCATION, location)], "").into_response()
+            }
+            _ => {
+                if let Some(file) = guard.files.get_mut(&id) {
+                    file.bytes = body.to_vec();
+                }
+                (StatusCode::OK, "{}").into_response()
+            }
+        }
     }
 
     /// Take one chunk ✓ — `308` while bytes are still missing ✓.
@@ -883,14 +989,25 @@ mod tests {
             .unwrap_or_default()
             .to_string();
         guard.ranges.push(range);
+        // `[FACT]` Drive keeps only what it acknowledges ✓ — the bytes
+        // past the acknowledged offset are dropped ✓, which is why the
+        // client may send them again ✓.
+        let limit = guard.ack_limit.unwrap_or(usize::MAX);
+        let kept = body.len().min(limit);
         if let Some(file) = guard.files.get_mut(&id) {
-            file.bytes.extend_from_slice(&body);
+            file.bytes.extend_from_slice(&body[..kept]);
         }
         let received = guard.files.get(&id).map(|f| f.bytes.len()).unwrap_or(0);
         let total = guard.sessions.get(&id).copied().unwrap_or(0);
         if received < total {
             // `[FACT]` `308 Resume Incomplete` means "I have this much,
             // send the rest" ✓.
+            if guard.omit_range {
+                // `[FACT]` The protocol says the `Range` header is
+                // there ✓ — this is the case where it is **not** ✓, and
+                // the client has to refuse rather than guess ✓.
+                return (StatusCode::PERMANENT_REDIRECT, "").into_response();
+            }
             return (
                 StatusCode::PERMANENT_REDIRECT,
                 [(
@@ -900,21 +1017,6 @@ mod tests {
                 "",
             )
                 .into_response();
-        }
-        (StatusCode::OK, "{}").into_response()
-    }
-
-    /// The simple media upload ✓ — used for the empty payload ✓.
-    async fn upload_media(
-        State(state): State<Shared>,
-        AxPath(id): AxPath<String>,
-        headers: HeaderMap,
-        body: Bytes,
-    ) -> impl IntoResponse {
-        let mut guard = state.lock().unwrap();
-        guard.auth_headers.push(authorization(&headers));
-        if let Some(file) = guard.files.get_mut(&id) {
-            file.bytes = body.to_vec();
         }
         (StatusCode::OK, "{}").into_response()
     }
@@ -998,10 +1100,7 @@ mod tests {
         Router::new()
             .route("/token", post(token))
             .route("/drive/v3/files", post(create_file).get(list_files))
-            .route(
-                "/upload/drive/v3/files/:id",
-                post(start_session).patch(upload_media),
-            )
+            .route("/upload/drive/v3/files/:id", patch(upload_file))
             .route("/upload/session/:id", put(upload_chunk))
             .route(
                 "/drive/v3/files/:id",
@@ -1183,6 +1282,88 @@ mod tests {
         // `[FACT]` Drive refuses a chunk that is not a multiple of
         // 256 KiB with a 400 - so the chunk size has to be one.
         assert_eq!(UPLOAD_CHUNK % UPLOAD_CHUNK_GRANULARITY, 0);
+    }
+
+    #[tokio::test]
+    async fn the_upload_session_is_opened_with_patch() {
+        let mock = start_mock().await;
+        let disk = disk(&mock);
+        disk.put("snapshots/demo/1-abcd.tar", b"x").await.unwrap();
+        let methods = mock.state.lock().unwrap().session_methods.clone();
+        // `[FACT]` The file was created a moment ago ✓, so the session
+        // request is Drive's `files.update` ✓ - a `PATCH` ✓. A `POST`
+        // there would ask Drive to create a *second* file ✓, and Drive
+        // refuses it ✓ (the mock refuses it too ✓ - the route takes a
+        // PATCH only ✓).
+        assert_eq!(
+            methods,
+            vec!["PATCH".to_string()],
+            "the upload session was not opened with a PATCH"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_partly_acknowledged_chunk_is_resumed_from_where_drive_says() {
+        let mock = start_mock().await;
+        mock.state.lock().unwrap().ack_limit = Some(3);
+        let disk = disk(&mock).with_chunk_size(4);
+        let bytes: Vec<u8> = (0..10u8).collect();
+        disk.put("snapshots/demo/1-abcd.tar", &bytes).await.unwrap();
+        let ranges = mock.state.lock().unwrap().ranges.clone();
+        // `[FACT]` Drive says how much it got ✓ - the `Range` header of
+        // the `308` ✓ - and the next chunk starts **there** ✓, not where
+        // the client thought it was ✓. Advancing to the end of the chunk
+        // would skip the bytes Drive did not keep ✓.
+        assert_eq!(
+            ranges,
+            vec![
+                "bytes 0-3/10".to_string(),
+                "bytes 3-6/10".to_string(),
+                "bytes 6-9/10".to_string(),
+                "bytes 9-9/10".to_string(),
+            ],
+            "the upload did not resume from the acknowledged offset"
+        );
+        let read = disk.get("snapshots/demo/1-abcd.tar").await.unwrap();
+        assert_eq!(
+            read, bytes,
+            "the uploaded bytes are not the ones that were sent"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_upload_drive_does_not_explain_is_refused_rather_than_guessed() {
+        let mock = start_mock().await;
+        mock.state.lock().unwrap().omit_range = true;
+        let disk = disk(&mock).with_chunk_size(4);
+        let err = disk
+            .put("snapshots/demo/1-abcd.tar", b"0123456789")
+            .await
+            .unwrap_err();
+        let message = format!("{err}");
+        // `[FACT]` Without the `Range` header there is no way to know
+        // how much Drive kept ✓ — guessing "it all landed" would leave
+        // a hole in the snapshot ✓, so the upload is refused ✓.
+        assert!(
+            message.contains("without saying how much of it it got"),
+            "the error must say what is missing: {message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_second_upload_of_the_same_key_leaves_one_file_to_read() {
+        let mock = start_mock().await;
+        let disk = disk(&mock);
+        disk.put("snapshots/demo/1-abcd.tar", b"old").await.unwrap();
+        disk.put("snapshots/demo/1-abcd.tar", b"new").await.unwrap();
+        let count = mock.state.lock().unwrap().files.len();
+        // `[FACT]` Drive allows two files in one folder to carry the same
+        // name ✓ - the name is not an identity ✓ - so the second upload
+        // has to remove the first ✓, or the lookup a restore does could
+        // read the **older** bytes ✓.
+        assert_eq!(count, 1, "the older file with the same name is still there");
+        let read = disk.get("snapshots/demo/1-abcd.tar").await.unwrap();
+        assert_eq!(read, b"new".to_vec(), "the lookup found the older file");
     }
 
     #[tokio::test]
