@@ -49,12 +49,17 @@ pub fn service_announcement(service: &str) -> Vec<u8> {
 /// ADR-0026's G4 lane ✓:
 ///
 /// - `multi_ack` ✓ — the negotiation may acknowledge several rounds ✓;
+/// - `multi_ack_detailed` ✓ — **required** ✓: git's own `upload-pack`
+///   refuses `--stateless-rpc` without it ✓ ("the option
+///   '--stateless-rpc' requires 'multi_ack_detailed'" ✓), so an
+///   advertisement without it breaks every fetch ✓;
 /// - `thin-pack` ✓ — the pack may leave out the objects the client
 ///   already has ✓;
 /// - `ofs-delta` ✓ — a delta may name its base by offset ✓;
 /// - `side-band-64k` ✓ — the pack travels inside side-band packets ✓;
 /// - `agent=…` ✓ — the server says who it is ✓.
-pub const CAPABILITIES: &str = "multi_ack thin-pack ofs-delta side-band-64k agent=gitgit";
+pub const CAPABILITIES: &str =
+    "multi_ack multi_ack_detailed thin-pack ofs-delta side-band-64k agent=gitgit";
 
 /// The advertisement for one service ✓.
 ///
@@ -224,6 +229,13 @@ mod tests {
             "the first ref must carry the capabilities: {first}"
         );
         assert!(first.contains("multi_ack"), "got: {first}");
+        // `[FACT]` `multi_ack_detailed` is **not optional** ✓: git's own
+        // upload-pack refuses `--stateless-rpc` without it ✓ ⇒ an
+        // advertisement without it breaks every fetch ✓.
+        assert!(
+            first.contains("multi_ack_detailed"),
+            "the advertisement must carry multi_ack_detailed: {first}"
+        );
         // The second ref ✓ — and it carries none ✓.
         let second = read_pkt_line(&bytes, &mut at).unwrap().unwrap();
         let second = String::from_utf8_lossy(&second);
