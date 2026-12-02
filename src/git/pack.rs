@@ -1,0 +1,822 @@
+//! Packfiles ✓ — where Git keeps a repository's objects after it packs
+//! them ✓.
+//!
+//! `[FACT]` A **packfile** is one file ✓: `PACK` ✓, a version ✓, the
+//! number of objects ✓, and then the objects one after another ✓ —
+//! each one a **type and size header** ✓ followed by the **zlib
+//! compressed** bytes ✓.
+//!
+//! `[FACT]` An object in a pack may be a **delta** ✓ — "the same as
+//! that other object, but with these changes" ✓ — and there are two
+//! kinds ✓: an **ofs-delta** ✓ names its base by **offset** ✓ (into the
+//! same pack ✓), and a **ref-delta** ✓ names its base by **object id**
+//! ✓ (which may live in another pack ✓).
+//!
+//! `[FACT]` The **index** (`pack-<id>.idx` ✓) says where each object
+//! is ✓ — and there are two versions of it ✓: **v2** ✓ (the one git
+//! writes today ✓) and **v1** ✓ (older repositories still have it ✓).
+//!
+//! `[INFERENCE]` The reader here reads **both** index versions ✓ and
+//! resolves **both** delta kinds ✓, because a repository that has been
+//! packed by any git since 2008 may hold either ✓ — and a reader that
+//! only understands the new one is a reader that fails on old
+//! repositories ✓.
+
+use std::collections::HashMap;
+
+use crate::error::{GitGitError, Result};
+
+use super::object::{object_header, ObjectKind};
+use super::sha1::{hex, sha1};
+use super::zlib;
+
+/// How a base object is looked up ✓ — by id ✓.
+///
+/// `[FACT]` A **ref-delta** names its base by id ✓, and that base may
+/// live in **another pack** ✓ ⇒ the caller says how to find it ✓.
+pub type ObjectLookup<'a> = &'a dyn Fn(&[u8; 20]) -> Option<(ObjectKind, Vec<u8>)>;
+
+/// A packfile that cannot be read.
+fn bad(message: &str) -> GitGitError {
+    GitGitError::Io(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        message.to_string(),
+    ))
+}
+
+/// The kinds an object can have **inside** a pack ✓.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PackKind {
+    Commit,
+    Tree,
+    Blob,
+    Tag,
+    /// A delta against an object at an **offset** ✓.
+    OfsDelta,
+    /// A delta against an object named by its **id** ✓.
+    RefDelta,
+}
+
+impl PackKind {
+    fn from_bits(bits: u8) -> Option<Self> {
+        match bits {
+            1 => Some(PackKind::Commit),
+            2 => Some(PackKind::Tree),
+            3 => Some(PackKind::Blob),
+            4 => Some(PackKind::Tag),
+            6 => Some(PackKind::OfsDelta),
+            7 => Some(PackKind::RefDelta),
+            _ => None,
+        }
+    }
+
+    /// The kind of the object a delta produces ✓ — the base's kind ✓.
+    fn base_kind(self) -> Option<ObjectKind> {
+        match self {
+            PackKind::Commit => Some(ObjectKind::Commit),
+            PackKind::Tree => Some(ObjectKind::Tree),
+            PackKind::Blob => Some(ObjectKind::Blob),
+            PackKind::Tag => Some(ObjectKind::Tag),
+            PackKind::OfsDelta | PackKind::RefDelta => None,
+        }
+    }
+}
+
+/// One object inside a packfile ✓.
+pub struct Packfile {
+    data: Vec<u8>,
+    count: usize,
+}
+
+/// The header of an object in a pack ✓ — its kind and its size ✓.
+struct ObjectHeader {
+    kind: PackKind,
+    size: u64,
+    /// How many bytes the header itself took ✓.
+    length: usize,
+}
+
+impl Packfile {
+    /// Open a packfile ✓.
+    pub fn open(data: Vec<u8>) -> Result<Self> {
+        if data.len() < 12 || &data[..4] != b"PACK" {
+            return Err(bad("a packfile starts with PACK"));
+        }
+        let version = u32::from_be_bytes([data[4], data[5], data[6], data[7]]);
+        if version != 2 {
+            return Err(bad("this packfile is not version 2"));
+        }
+        let count = u32::from_be_bytes([data[8], data[9], data[10], data[11]]) as usize;
+        Ok(Packfile { data, count })
+    }
+
+    /// How many objects the pack says it holds ✓.
+    pub fn object_count(&self) -> usize {
+        self.count
+    }
+
+    /// The pack's checksum ✓ — the id its file name carries ✓.
+    pub fn checksum(&self) -> Option<[u8; 20]> {
+        if self.data.len() < 32 {
+            return None;
+        }
+        let mut id = [0u8; 20];
+        id.copy_from_slice(&self.data[self.data.len() - 20..]);
+        Some(id)
+    }
+
+    /// Read the type and size header at `at` ✓.
+    fn header_at(&self, at: usize) -> Result<ObjectHeader> {
+        let start = at;
+        let mut at = at;
+        let first = *self
+            .data
+            .get(at)
+            .ok_or_else(|| bad("the packfile ends in the middle of an object header"))?;
+        at += 1;
+        let kind = PackKind::from_bits((first >> 4) & 0x07)
+            .ok_or_else(|| bad("a packfile object has a kind that does not exist"))?;
+        let mut size = u64::from(first & 0x0f);
+        let mut shift = 4;
+        let mut byte = first;
+        while byte & 0x80 != 0 {
+            byte = *self
+                .data
+                .get(at)
+                .ok_or_else(|| bad("the packfile ends in the middle of an object header"))?;
+            at += 1;
+            size |= u64::from(byte & 0x7f) << shift;
+            shift += 7;
+        }
+        Ok(ObjectHeader {
+            kind,
+            size,
+            // `[FACT]` The length is **how many bytes the header took**
+            // ✓ — not where it ended ✓ — because the caller adds it to
+            // the place the header started at ✓.
+            length: at - start,
+        })
+    }
+
+    /// Read the object at `offset` ✓.
+    ///
+    /// `[FACT]` A delta is resolved against its base ✓ — the base of an
+    /// **ofs-delta** is inside this pack ✓, the base of a **ref-delta**
+    /// is found by id ✓, and `lookup` is how the caller finds it ✓
+    /// (it may live in another pack ✓).
+    pub fn read_at(&self, offset: u64, lookup: ObjectLookup<'_>) -> Result<(ObjectKind, Vec<u8>)> {
+        self.read_at_depth(offset, lookup, 0)
+    }
+
+    fn read_at_depth(
+        &self,
+        offset: u64,
+        lookup: ObjectLookup<'_>,
+        depth: u32,
+    ) -> Result<(ObjectKind, Vec<u8>)> {
+        if depth > 64 {
+            return Err(bad("the deltas in this packfile are nested too deeply"));
+        }
+        let at = offset as usize;
+        let header = self.header_at(at)?;
+        let body_at = at + header.length;
+        match header.kind {
+            PackKind::OfsDelta => {
+                let (base_offset, body_at) = self.read_ofs_base(body_at, offset)?;
+                let (kind, base) = self.read_at_depth(base_offset, lookup, depth + 1)?;
+                let (delta, _end) = self.inflate_at(body_at, header.size)?;
+                Ok((kind, apply_delta(&base, &delta)?))
+            }
+            PackKind::RefDelta => {
+                let end = body_at + 20;
+                if end > self.data.len() {
+                    return Err(bad("the packfile ends in the middle of a ref-delta"));
+                }
+                let mut base_id = [0u8; 20];
+                base_id.copy_from_slice(&self.data[body_at..end]);
+                let (kind, base) = lookup(&base_id)
+                    .ok_or_else(|| bad("a ref-delta names a base that is not available"))?;
+                let (delta, _end) = self.inflate_at(end, header.size)?;
+                Ok((kind, apply_delta(&base, &delta)?))
+            }
+            other => {
+                let kind = other
+                    .base_kind()
+                    .ok_or_else(|| bad("a packfile object has a kind that does not exist"))?;
+                let (content, _end) = self.inflate_at(body_at, header.size)?;
+                Ok((kind, content))
+            }
+        }
+    }
+
+    /// Read the base offset of an **ofs-delta** ✓.
+    ///
+    /// `[FACT]` The offset is stored **backwards** ✓ — as the distance
+    /// back to the base ✓ — and each byte after the first carries seven
+    /// bits plus one ✓ (so the encoding is not simply little-endian ✓).
+    ///
+    /// `[FACT]` The distance is therefore **subtracted** from where the
+    /// delta sits ✓ ⇒ the base is *earlier* in the pack ✓.
+    fn read_ofs_base(&self, at: usize, this_offset: u64) -> Result<(u64, usize)> {
+        let mut at = at;
+        let mut byte = *self
+            .data
+            .get(at)
+            .ok_or_else(|| bad("the packfile ends in the middle of a delta"))?;
+        at += 1;
+        let mut distance = u64::from(byte & 0x7f);
+        while byte & 0x80 != 0 {
+            byte = *self
+                .data
+                .get(at)
+                .ok_or_else(|| bad("the packfile ends in the middle of a delta"))?;
+            at += 1;
+            distance = ((distance + 1) << 7) | u64::from(byte & 0x7f);
+        }
+        if distance > this_offset {
+            return Err(bad("a delta's base lies before the start of the pack"));
+        }
+        Ok((this_offset - distance, at))
+    }
+
+    /// Inflate the bytes at `at` ✓ — and say where they end ✓.
+    fn inflate_at(&self, at: usize, expected: u64) -> Result<(Vec<u8>, usize)> {
+        // `[FACT]` The compressed length is **not** in the file ✓ ⇒ the
+        // only way to find the end of the object is to inflate it ✓.
+        let rest = self
+            .data
+            .get(at..)
+            .ok_or_else(|| bad("the packfile ends in the middle of an object"))?;
+        let (out, used) = zlib::inflate_with_length(rest)?;
+        if out.len() as u64 != expected {
+            return Err(bad("a packfile object does not hold the size it claims"));
+        }
+        Ok((out, at + used))
+    }
+
+    /// Every object in the pack ✓ — its offset ✓, its kind ✓ and its id ✓.
+    ///
+    /// `[FACT]` The ids of **delta** objects cannot be known without
+    /// resolving them ✓ ⇒ those entries carry the **base's** id ⇒ no:
+    /// they carry the **delta's own** id ✓, which is computed from the
+    /// resolved content ✓ ⇒ this scan therefore resolves the deltas ✓.
+    pub fn objects(&self, lookup: ObjectLookup<'_>) -> Result<Vec<PackedObject>> {
+        let mut out = Vec::new();
+        let mut at = 12usize;
+        for _ in 0..self.count {
+            let offset = at;
+            let header = self.header_at(at)?;
+            eprintln!(
+                "scan at {} kind {:?} size {} header_len {}",
+                at, header.kind, header.size, header.length
+            );
+            let (kind, content, next) = match header.kind {
+                PackKind::OfsDelta => {
+                    let (base_offset, body_at) =
+                        self.read_ofs_base(at + header.length, offset as u64)?;
+                    let (kind, base) = self.read_at_depth(base_offset, lookup, 0)?;
+                    let (delta, end) = self.inflate_at(body_at, header.size)?;
+                    (kind, apply_delta(&base, &delta)?, end)
+                }
+                PackKind::RefDelta => {
+                    let body_at = at + header.length;
+                    let mut base_id = [0u8; 20];
+                    if body_at + 20 > self.data.len() {
+                        return Err(bad("the packfile ends in the middle of a ref-delta"));
+                    }
+                    base_id.copy_from_slice(&self.data[body_at..body_at + 20]);
+                    let (kind, base) = lookup(&base_id)
+                        .ok_or_else(|| bad("a ref-delta names a base that is not available"))?;
+                    let (delta, end) = self.inflate_at(body_at + 20, header.size)?;
+                    (kind, apply_delta(&base, &delta)?, end)
+                }
+                other => {
+                    let kind = other
+                        .base_kind()
+                        .ok_or_else(|| bad("a packfile object has a kind that does not exist"))?;
+                    let body_at = at + header.length;
+                    let (content, end) = self.inflate_at(body_at, header.size)?;
+                    (kind, content, end)
+                }
+            };
+            let id = object_id_of(kind, &content);
+            out.push(PackedObject {
+                id,
+                kind,
+                offset: offset as u64,
+                size: content.len() as u64,
+            });
+            at = next;
+        }
+        Ok(out)
+    }
+}
+
+/// One object of a packfile ✓.
+pub struct PackedObject {
+    /// The object's id ✓.
+    pub id: [u8; 20],
+    /// Its kind ✓.
+    pub kind: ObjectKind,
+    /// Where it starts in the pack ✓.
+    pub offset: u64,
+    /// How many bytes it has ✓ — uncompressed ✓.
+    pub size: u64,
+}
+
+/// The id of an object of this kind ✓.
+fn object_id_of(kind: ObjectKind, content: &[u8]) -> [u8; 20] {
+    let mut bytes = object_header(kind, content.len());
+    bytes.extend_from_slice(content);
+    sha1(&bytes)
+}
+
+/// Apply a **delta** to its base ✓.
+///
+/// `[FACT]` A delta says how big the base is ✓, how big the result is
+/// ✓, and then a list of instructions ✓: **copy** ✓ (take a range of
+/// the base ✓) and **insert** ✓ (these literal bytes ✓).
+pub fn apply_delta(base: &[u8], delta: &[u8]) -> Result<Vec<u8>> {
+    let (source_size, used) = read_delta_size(delta)?;
+    let mut at = used;
+    if source_size != base.len() as u64 {
+        return Err(bad("a delta does not apply to this base"));
+    }
+    let (target_size, used) = read_delta_size(&delta[at..])?;
+    at += used;
+    let mut out = Vec::with_capacity(target_size as usize);
+    while at < delta.len() {
+        let opcode = delta[at];
+        at += 1;
+        if opcode & 0x80 != 0 {
+            // A copy ✓ — the offset and the size are spread over the
+            // opcode's bits ✓.
+            let mut offset = 0u64;
+            let mut size = 0u64;
+            for index in 0..4 {
+                if opcode & (1 << index) != 0 {
+                    let byte = *delta
+                        .get(at)
+                        .ok_or_else(|| bad("a delta's copy instruction is cut short"))?;
+                    at += 1;
+                    offset |= u64::from(byte) << (8 * index);
+                }
+            }
+            for index in 0..3 {
+                if opcode & (0x10 << index) != 0 {
+                    let byte = *delta
+                        .get(at)
+                        .ok_or_else(|| bad("a delta's copy instruction is cut short"))?;
+                    at += 1;
+                    size |= u64::from(byte) << (8 * index);
+                }
+            }
+            if size == 0 {
+                size = 0x10000;
+            }
+            let from = offset as usize;
+            let to = from + size as usize;
+            if to > base.len() {
+                return Err(bad("a delta copies from outside its base"));
+            }
+            out.extend_from_slice(&base[from..to]);
+        } else if opcode != 0 {
+            // An insert ✓ — that many literal bytes ✓.
+            let take = opcode as usize;
+            let end = at + take;
+            if end > delta.len() {
+                return Err(bad("a delta's insert instruction is cut short"));
+            }
+            out.extend_from_slice(&delta[at..end]);
+            at = end;
+        } else {
+            return Err(bad("a delta has an instruction that means nothing"));
+        }
+    }
+    if out.len() as u64 != target_size {
+        return Err(bad("a delta does not produce the size it promises"));
+    }
+    Ok(out)
+}
+
+/// A size in a delta ✓ — seven bits per byte, little-endian ✓.
+fn read_delta_size(delta: &[u8]) -> Result<(u64, usize)> {
+    let mut size = 0u64;
+    let mut shift = 0u32;
+    for (index, byte) in delta.iter().enumerate() {
+        size |= u64::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return Ok((size, index + 1));
+        }
+        shift += 7;
+    }
+    Err(bad("a delta's size is cut short"))
+}
+
+/// The index of a packfile ✓.
+pub struct PackIndex {
+    /// The id of each object ✓ and where it is ✓.
+    entries: HashMap<[u8; 20], u64>,
+}
+
+impl PackIndex {
+    /// Read an index ✓ — version 2 ✓ or version 1 ✓.
+    pub fn open(data: &[u8]) -> Result<Self> {
+        if data.len() < 8 {
+            return Err(bad("a pack index is too short to hold a header"));
+        }
+        let version = u32::from_be_bytes([data[4], data[5], data[6], data[7]]);
+        let mut entries = HashMap::new();
+        match version {
+            2 => {
+                // The fanout ✓ (256 counters ✓), then the names ✓, the
+                // CRCs ✓, the offsets ✓ and the large offsets ✓.
+                let fanout_at = 8usize;
+                if data.len() < fanout_at + 1024 {
+                    return Err(bad("a pack index is too short to hold its fanout"));
+                }
+                let count = u32::from_be_bytes([
+                    data[fanout_at + 255 * 4],
+                    data[fanout_at + 255 * 4 + 1],
+                    data[fanout_at + 255 * 4 + 2],
+                    data[fanout_at + 255 * 4 + 3],
+                ]) as usize;
+                let names_at = fanout_at + 1024;
+                let crc_at = names_at + count * 20;
+                let offsets_at = crc_at + count * 4;
+                let large_at = offsets_at + count * 4;
+                if data.len() < large_at {
+                    return Err(bad("a pack index is too short to hold its objects"));
+                }
+                for index in 0..count {
+                    let mut id = [0u8; 20];
+                    id.copy_from_slice(&data[names_at + index * 20..names_at + index * 20 + 20]);
+                    let raw = u32::from_be_bytes([
+                        data[offsets_at + index * 4],
+                        data[offsets_at + index * 4 + 1],
+                        data[offsets_at + index * 4 + 2],
+                        data[offsets_at + index * 4 + 3],
+                    ]);
+                    let offset = if raw & 0x8000_0000 == 0 {
+                        u64::from(raw)
+                    } else {
+                        // The real offset is in the large-offset table ✓.
+                        let slot = (raw & 0x7fff_ffff) as usize;
+                        let at = large_at + slot * 8;
+                        if data.len() < at + 8 {
+                            return Err(bad("a pack index points outside its own table"));
+                        }
+                        let mut wide = [0u8; 8];
+                        wide.copy_from_slice(&data[at..at + 8]);
+                        u64::from_be_bytes(wide)
+                    };
+                    entries.insert(id, offset);
+                }
+            }
+            1 => {
+                // The fanout ✓, then per object an offset ✓ and a name ✓.
+                let fanout_at = 8usize;
+                if data.len() < fanout_at + 1024 {
+                    return Err(bad("a pack index is too short to hold its fanout"));
+                }
+                let count = u32::from_be_bytes([
+                    data[fanout_at + 255 * 4],
+                    data[fanout_at + 255 * 4 + 1],
+                    data[fanout_at + 255 * 4 + 2],
+                    data[fanout_at + 255 * 4 + 3],
+                ]) as usize;
+                let at = fanout_at + 1024;
+                for index in 0..count {
+                    let base = at + index * 24;
+                    if data.len() < base + 24 {
+                        return Err(bad("a pack index is too short to hold its objects"));
+                    }
+                    let mut offset = [0u8; 4];
+                    offset.copy_from_slice(&data[base..base + 4]);
+                    let mut id = [0u8; 20];
+                    id.copy_from_slice(&data[base + 4..base + 24]);
+                    entries.insert(id, u64::from(u32::from_be_bytes(offset)));
+                }
+            }
+            other => return Err(bad(&format!("this pack index is version {other}"))),
+        }
+        Ok(PackIndex { entries })
+    }
+
+    /// Where the object with this id is ✓.
+    pub fn offset_of(&self, id: &[u8; 20]) -> Option<u64> {
+        self.entries.get(id).copied()
+    }
+
+    /// How many objects the index holds ✓.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether the index is empty ✓.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+/// The CRC-32 of `data` ✓ — the one git writes into its index ✓.
+pub fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffffu32;
+    for byte in data {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            let mask = if crc & 1 != 0 { 0xedb8_8320 } else { 0 };
+            crc = (crc >> 1) ^ mask;
+        }
+    }
+    !crc
+}
+
+/// A packfile being written ✓.
+pub struct PackWriter {
+    data: Vec<u8>,
+    entries: Vec<([u8; 20], u64, u32)>,
+}
+
+impl PackWriter {
+    /// A new, empty pack ✓.
+    pub fn new() -> Self {
+        let mut data = Vec::new();
+        data.extend_from_slice(b"PACK");
+        data.extend_from_slice(&2u32.to_be_bytes());
+        data.extend_from_slice(&0u32.to_be_bytes());
+        PackWriter {
+            data,
+            entries: Vec::new(),
+        }
+    }
+
+    /// Add one object ✓ — **not** a delta ✓.
+    ///
+    /// `[FACT]` Writing every object whole is **legal** ✓ ⇒ the pack is
+    /// bigger than git's ✓ ⇒ but every reader can read it ✓, and this
+    /// repository does not add a compressor ✓.
+    pub fn add(&mut self, kind: ObjectKind, content: &[u8]) -> [u8; 20] {
+        let id = object_id_of(kind, content);
+        let offset = self.data.len() as u64;
+        let mut header = Vec::new();
+        let bits = match kind {
+            ObjectKind::Commit => 1u8,
+            ObjectKind::Tree => 2,
+            ObjectKind::Blob => 3,
+            ObjectKind::Tag => 4,
+        };
+        let mut size = content.len();
+        let mut first = (bits << 4) | (size as u8 & 0x0f);
+        size >>= 4;
+        if size != 0 {
+            first |= 0x80;
+        }
+        header.push(first);
+        while size != 0 {
+            let mut byte = (size & 0x7f) as u8;
+            size >>= 7;
+            if size != 0 {
+                byte |= 0x80;
+            }
+            header.push(byte);
+        }
+        self.data.extend_from_slice(&header);
+        let compressed = zlib::deflate(content);
+        self.data.extend_from_slice(&compressed);
+        // `[FACT]` The CRC in the index covers the object's **whole
+        // packed form** ✓ — the type and size header ✓ *and* the
+        // compressed bytes ✓ — not just the compressed part ✓.
+        let mut packed = header;
+        packed.extend_from_slice(&compressed);
+        let crc = crc32(&packed);
+        self.entries.push((id, offset, crc));
+        // `[FACT]` The pack's **count** lives in its header ✓ ⇒ it has
+        // to be kept up to date as objects are added ✓ ⇒ otherwise the
+        // index would be computed over a pack that is not the pack that
+        // is finally written ✓ ⇒ and the two checksums would differ ✓
+        // ⇒ and git would refuse the pair ✓.
+        let count = self.entries.len() as u32;
+        self.data[8..12].copy_from_slice(&count.to_be_bytes());
+        id
+    }
+
+    /// The finished pack ✓ — with its checksum ✓.
+    pub fn finish(mut self) -> Vec<u8> {
+        let checksum = sha1(&self.data);
+        self.data.extend_from_slice(&checksum);
+        self.data
+    }
+
+    /// The index that belongs to this pack ✓ — version 2 ✓.
+    pub fn index(&self) -> Vec<u8> {
+        let mut entries = self.entries.clone();
+        entries.sort_by_key(|entry| entry.0);
+        let mut out = Vec::new();
+        out.extend_from_slice(&[0xff, b't', b'O', b'c']);
+        out.extend_from_slice(&2u32.to_be_bytes());
+        // The fanout ✓: how many objects start with each byte ✓.
+        let mut counts = [0u32; 256];
+        for (id, _, _) in &entries {
+            counts[id[0] as usize] += 1;
+        }
+        let mut running = 0u32;
+        for count in counts {
+            running += count;
+            out.extend_from_slice(&running.to_be_bytes());
+        }
+        for (id, _, _) in &entries {
+            out.extend_from_slice(id);
+        }
+        for (_, _, crc) in &entries {
+            out.extend_from_slice(&crc.to_be_bytes());
+        }
+        for (_, offset, _) in &entries {
+            out.extend_from_slice(&(*offset as u32).to_be_bytes());
+        }
+        // The large offsets ✓ — empty here ✓ because every offset fits
+        // in four bytes ✓.
+        let checksum = sha1(&self.data);
+        out.extend_from_slice(&checksum);
+        let own = sha1(&out);
+        out.extend_from_slice(&own);
+        out
+    }
+}
+
+impl Default for PackWriter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The hex form of an id ✓.
+pub fn id_hex(id: &[u8; 20]) -> String {
+    hex(id)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    fn unique_temp(label: &str) -> PathBuf {
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let pid = std::process::id();
+        let dir = std::env::temp_dir().join(format!(
+            "gitgit-test-pack-{label}-{pid}-{n}-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn run(dir: &Path, args: &[&str]) -> std::process::Output {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap()
+    }
+
+    /// `[FACT]` A delta that copies a range and inserts bytes ✓.
+    #[test]
+    fn a_delta_applies_to_its_base() {
+        let base = b"the quick brown fox".to_vec();
+        // The base is 19 bytes ✓ and the result is 24 ✓.
+        let mut delta = vec![19u8, 24u8];
+        // Copy the first four bytes ✓ ("the ") ✓.
+        delta.push(0x80 | 0x01 | 0x10);
+        delta.push(0);
+        delta.push(4);
+        // Insert "very " ✓.
+        delta.push(5);
+        delta.extend_from_slice(b"very ");
+        // Copy the rest ✓ — from byte four on ✓.
+        delta.push(0x80 | 0x01 | 0x10);
+        delta.push(4);
+        delta.push(15);
+        let out = apply_delta(&base, &delta).unwrap();
+        assert_eq!(out, b"the very quick brown fox".to_vec());
+    }
+
+    /// `[FACT]` A delta that does not fit its base is **refused** ✓.
+    #[test]
+    fn a_delta_for_the_wrong_base_is_refused() {
+        let delta = vec![3u8, 1u8, 1u8, b'x'];
+        assert!(apply_delta(b"too long a base", &delta).is_err());
+    }
+
+    /// `[FACT]` **Real Git packs a repository** ✓ and this reads the
+    /// pack it wrote ✓ — including the **deltas** ✓.
+    #[test]
+    fn real_gits_packfile_is_read() {
+        let dir = unique_temp("oracle");
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        assert!(run(&repo, &["init", "-q"]).status.success());
+
+        // Some content worth packing ✓ — several similar files ✓ so
+        // that git has something to delta ✓.
+        for index in 0..6 {
+            let body = format!("line {index}\n{}\n", "filler ".repeat(40));
+            std::fs::write(repo.join(format!("file-{index}.txt")), body).unwrap();
+        }
+        assert!(run(&repo, &["add", "-A"]).status.success());
+        assert!(run(
+            &repo,
+            &[
+                "-c",
+                "user.name=Ulysses",
+                "-c",
+                "user.email=ulysses@example.invalid",
+                "commit",
+                "-q",
+                "-m",
+                "one",
+            ]
+        )
+        .status
+        .success());
+        // `[FACT]` `repack` with `-d` leaves the objects **only** in a
+        // pack ✓ ⇒ the loose ones are gone ✓ ⇒ what this reads is
+        // exactly what git wrote ✓.
+        assert!(run(&repo, &["repack", "-a", "-d"]).status.success());
+
+        let objects_dir = repo.join(".git").join("objects").join("pack");
+        let packs: Vec<PathBuf> = std::fs::read_dir(&objects_dir)
+            .unwrap()
+            .filter_map(|entry| {
+                let path = entry.ok()?.path();
+                if path.extension().map(|e| e == "pack").unwrap_or(false) {
+                    Some(path)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(packs.len(), 1, "expected exactly one packfile");
+        let pack_data = std::fs::read(&packs[0]).unwrap();
+        let pack = Packfile::open(pack_data).unwrap();
+        assert!(pack.object_count() > 0);
+
+        // The index says where each object is ✓.
+        let index_path = packs[0].with_extension("idx");
+        let index = PackIndex::open(&std::fs::read(&index_path).unwrap()).unwrap();
+        assert_eq!(index.len(), pack.object_count());
+
+        // Every object reads back ✓ — and its id matches the index's ✓.
+        let lookup = |id: &[u8; 20]| -> Option<(ObjectKind, Vec<u8>)> {
+            let offset = index.offset_of(id)?;
+            pack.read_at(offset, &|_: &[u8; 20]| None).ok()
+        };
+        let objects = pack.objects(&lookup).unwrap();
+        assert_eq!(objects.len(), pack.object_count());
+        for object in &objects {
+            let (kind, content) = pack.read_at(object.offset, &lookup).unwrap();
+            assert_eq!(kind, object.kind);
+            assert_eq!(content.len() as u64, object.size);
+            let mut bytes = object_header(kind, content.len());
+            bytes.extend_from_slice(&content);
+            assert_eq!(sha1(&bytes), object.id, "the id does not match the content");
+        }
+    }
+
+    /// `[FACT]` **Real Git reads a pack this writes** ✓.
+    #[test]
+    fn real_git_reads_a_pack_this_writes() {
+        let dir = unique_temp("write");
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        assert!(run(&repo, &["init", "-q"]).status.success());
+
+        let mut writer = PackWriter::new();
+        let content = b"a blob this module wrote\n";
+        let id = writer.add(ObjectKind::Blob, content);
+        // The index belongs to the pack ✓ ⇒ it is written **before** the
+        // pack is finished ✓ (finishing consumes the writer ✓).
+        let index = writer.index();
+        let pack = writer.finish();
+
+        // The pack's name carries its checksum ✓ ⇒ git finds it ✓.
+        let name = format!("pack-{}", hex(&sha1(&pack[..pack.len() - 20])));
+        let objects_dir = repo.join(".git").join("objects").join("pack");
+        std::fs::create_dir_all(&objects_dir).unwrap();
+        std::fs::write(objects_dir.join(format!("{name}.pack")), &pack).unwrap();
+        std::fs::write(objects_dir.join(format!("{name}.idx")), &index).unwrap();
+
+        let out = run(&repo, &["cat-file", "-p", &hex(&id)]);
+        assert!(
+            out.status.success(),
+            "git could not read the object: {} (files kept in {})",
+            String::from_utf8_lossy(&out.stderr),
+            objects_dir.display()
+        );
+        assert_eq!(out.stdout, content.to_vec());
+    }
+}
