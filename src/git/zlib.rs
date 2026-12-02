@@ -83,6 +83,16 @@ pub fn deflate(data: &[u8]) -> Vec<u8> {
 /// Adler-32 does not match is **refused** ✓, because a half-read object
 /// is worse than an error ✓.
 pub fn inflate(data: &[u8]) -> Result<Vec<u8>> {
+    let (out, _used) = inflate_with_length(data)?;
+    Ok(out)
+}
+
+/// Decompress a zlib stream ✓ and say **how many bytes it took** ✓.
+///
+/// `[FACT]` A packfile does not record how long an object is ✓ ⇒ the
+/// only way to find the end of one is to read its stream ✓ ⇒ the length
+/// is part of reading it ✓.
+pub fn inflate_with_length(data: &[u8]) -> Result<(Vec<u8>, usize)> {
     if data.len() < 6 {
         return Err(bad("the zlib stream is too short to hold a header"));
     }
@@ -97,19 +107,21 @@ pub fn inflate(data: &[u8]) -> Result<Vec<u8>> {
     if flg & 0x20 != 0 {
         return Err(bad("the zlib stream carries a preset dictionary"));
     }
-    let body = &data[2..data.len() - 4];
-    let expected = u32::from_be_bytes([
-        data[data.len() - 4],
-        data[data.len() - 3],
-        data[data.len() - 2],
-        data[data.len() - 1],
-    ]);
-    let out = inflate_deflate(body)?;
+    let (out, used) = inflate_deflate(&data[2..])?;
+    // `[FACT]` The checksum sits **right after** the deflate stream ✓ -
+    // not at the end of whatever the caller handed over ✓ (in a packfile
+    // that is the end of the whole pack ✓, which is not this stream's
+    // end ✓).
+    let end = 2 + used;
+    if data.len() < end + 4 {
+        return Err(bad("the zlib stream is cut short"));
+    }
+    let expected = u32::from_be_bytes([data[end], data[end + 1], data[end + 2], data[end + 3]]);
     let actual = adler32(&out);
     if actual != expected {
         return Err(bad("the zlib stream's checksum does not match its bytes"));
     }
-    Ok(out)
+    Ok((out, end + 4))
 }
 
 /// A zlib stream that cannot be read.
@@ -260,7 +272,7 @@ const DISTANCE_EXTRA: [u8; 30] = [
 ];
 
 /// Decompress a **deflate** stream ✓ (the part inside the zlib wrapper ✓).
-fn inflate_deflate(data: &[u8]) -> Result<Vec<u8>> {
+fn inflate_deflate(data: &[u8]) -> Result<(Vec<u8>, usize)> {
     let mut bits = Bits::new(data);
     let mut out: Vec<u8> = Vec::new();
     loop {
@@ -292,9 +304,24 @@ fn inflate_deflate(data: &[u8]) -> Result<Vec<u8>> {
             }
         }
         if last {
-            return Ok(out);
+            // The stream may end in the middle of a byte ✓ ⇒ the byte
+            // it ends in counts as taken ✓.
+            return Ok((out, bits.at + usize::from(bits.bit > 0)));
         }
     }
+}
+
+/// How many bytes a zlib stream takes ✓.
+///
+/// `[FACT]` A packfile does **not** say how long each object is ✓ ⇒
+/// the end of one is found by reading its stream ✓ ⇒ this is that read
+/// ✓.
+pub fn inflated_length(data: &[u8]) -> Result<usize> {
+    if data.len() < 6 {
+        return Err(bad("the zlib stream is too short to hold a header"));
+    }
+    let (_, used) = inflate_deflate(&data[2..data.len() - 4])?;
+    Ok(2 + used + 4)
 }
 
 /// The fixed Huffman tables ✓.
