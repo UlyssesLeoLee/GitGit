@@ -59,6 +59,11 @@ fn bad_name(message: &str) -> GitGitError {
 /// and no name ending in `.lock` ✓ — that suffix is what git uses for
 /// its own lock files ✓ ⇒ writing a ref with that name would collide
 /// with the lock ✓.
+///
+/// `[FACT]` A **colon** is refused too ✓ — git's own rule ✓ — and on
+/// Windows that is what stops `C:/outside` ✓: `Path::join` treats a
+/// drive-qualified name as **absolute** ✓ ⇒ the join would throw the
+/// repository away ✓ ⇒ the name would become a path outside it ✓.
 pub fn validate_ref_name(name: &str) -> Result<()> {
     if name.is_empty() {
         return Err(bad_name("a reference needs a name"));
@@ -71,6 +76,11 @@ pub fn validate_ref_name(name: &str) -> Result<()> {
     if name.contains("..") {
         return Err(bad_name(&format!(
             "the reference name {name:?} walks out of the repository"
+        )));
+    }
+    if name.contains(':') {
+        return Err(bad_name(&format!(
+            "the reference name {name:?} contains a colon, which git forbids and which Windows reads as a drive"
         )));
     }
     if name.ends_with(".lock") {
@@ -111,31 +121,53 @@ impl Refs {
     ///
     /// `[FACT]` `None` means the ref does not exist ✓ — and for a branch
     /// that has no commit yet ✓ that is **normal** ✓, not an error ✓.
+    ///
+    /// `[FACT]` A ref may itself be **symbolic** ✓ — `refs/remotes/origin/HEAD`
+    /// points at a branch ✓ — so the chain is **followed** ✓, with a
+    /// bound on how long it may be ✓ ⇒ a cycle cannot spin for ever ✓.
     pub fn resolve(&self, name: &str) -> Result<Option<String>> {
-        validate_ref_name(name)?;
-        // The loose ref first ✓.
-        let path = self.loose_path(name);
-        if path.is_file() {
-            let raw = std::fs::read_to_string(&path)?;
-            let text = raw.trim();
-            if text.is_empty() {
-                return Ok(None);
+        let mut current = name.to_string();
+        for _ in 0..16 {
+            validate_ref_name(&current)?;
+            // The loose ref first ✓.
+            let path = self.loose_path(&current);
+            if path.is_file() {
+                let raw = std::fs::read_to_string(&path)?;
+                let text = raw.trim();
+                if text.is_empty() {
+                    return Ok(None);
+                }
+                if let Some(next) = text.strip_prefix("ref: ") {
+                    current = next.trim().to_string();
+                    continue;
+                }
+                return Ok(Some(text.to_string()));
             }
-            return Ok(Some(text.to_string()));
+            // Then the packed one ✓.
+            match self.packed_refs()?.into_iter().find(|(n, _)| *n == current) {
+                Some((_, id)) => return Ok(Some(id)),
+                None => return Ok(None),
+            }
         }
-        // Then the packed one ✓.
-        Ok(self
-            .packed_refs()?
-            .into_iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, id)| id))
+        Err(bad_name(&format!(
+            "the reference {name:?} points at itself through a chain of symbolic references"
+        )))
     }
 
     /// Every packed ref ✓ — the name and the id ✓.
+    ///
+    /// `[FACT]` A `packed-refs` that **cannot be read** is an **error**
+    /// ✓ — only a file that is **not there** means "no packed refs" ✓.
+    /// Treating an unreadable file as an empty one would make the
+    /// packed refs look **absent** ✓ ⇒ an update would then write a
+    /// loose ref that **hides** the packed value ✓ ⇒ the repository
+    /// would quietly change ✓.
     pub fn packed_refs(&self) -> Result<Vec<(String, String)>> {
         let path = self.git_dir.join("packed-refs");
-        let Ok(raw) = std::fs::read_to_string(&path) else {
-            return Ok(Vec::new());
+        let raw = match std::fs::read_to_string(&path) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(GitGitError::Io(e)),
         };
         let mut out = Vec::new();
         for line in raw.lines() {
@@ -157,31 +189,63 @@ impl Refs {
     /// `[FACT]` When `old` is given ✓, the ref must hold exactly that ✓
     /// or the update is **refused** ✓ — that is how git keeps two writers
     /// from overwriting each other ✓.
+    ///
+    /// `[FACT]` The check and the write happen **under the lock** ✓ ⇒
+    /// the check is a **compare-and-swap** ✓ ⇒ two writers cannot both
+    /// read the old value ✓ and then both write ✓.
+    ///
+    /// `[FACT]` The **lock file is the temporary file** ✓ — exactly what
+    /// git does ✓ ⇒ a temporary name that could be **a valid ref** is
+    /// never created ✓ ⇒ updating one ref cannot truncate another ✓.
     pub fn update(&self, name: &str, old: Option<&str>, new: &str) -> Result<()> {
         validate_ref_name(name)?;
-        let current = self.resolve(name)?;
-        if let Some(expected) = old {
-            let matches = match (current.as_deref(), expected) {
-                (None, "") => true,
-                (Some(current), expected) => current == expected,
-                (None, _) => false,
-            };
-            if !matches {
-                return Err(bad_name(&format!(
-                    "the reference {name:?} does not hold {expected:?} - the update was refused"
-                )));
-            }
-        }
         let path = self.loose_path(name);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        // Write under a temporary name and rename ✓ — a reader must never
-        // see half a ref ✓.
-        let temporary = path.with_extension("lock-tmp");
-        std::fs::write(&temporary, format!("{new}\n"))?;
-        std::fs::rename(&temporary, &path)?;
-        Ok(())
+        // The lock file is the file the new content is written to ✓.
+        let file_name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let lock = path.with_file_name(format!("{file_name}.lock"));
+        // `create_new` is **exclusive** ✓ ⇒ a lock that is already there
+        // means somebody else is writing ✓ ⇒ refuse ✓.
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock)
+            .map_err(|e| {
+                bad_name(&format!(
+                    "the reference {name:?} is locked by another writer: {e}"
+                ))
+            })?;
+        let outcome = (|| -> Result<()> {
+            let current = self.resolve(name)?;
+            if let Some(expected) = old {
+                let matches = match (current.as_deref(), expected) {
+                    (None, "") => true,
+                    (Some(current), expected) => current == expected,
+                    (None, _) => false,
+                };
+                if !matches {
+                    return Err(bad_name(&format!(
+                        "the reference {name:?} does not hold {expected:?} - the update was refused"
+                    )));
+                }
+            }
+            use std::io::Write;
+            file.write_all(format!("{new}\n").as_bytes())?;
+            file.flush()?;
+            drop(file);
+            std::fs::rename(&lock, &path)?;
+            Ok(())
+        })();
+        if outcome.is_err() {
+            // The lock is ours to clean up ✓.
+            let _ = std::fs::remove_file(&lock);
+        }
+        outcome
     }
 }
 
@@ -394,6 +458,10 @@ mod tests {
             "refs\\heads\\main",
             "refs/heads/topic.lock",
             "",
+            // `[FACT]` On Windows a drive-qualified name is **absolute**
+            // ✓ ⇒ `Path::join` would throw the repository away ✓.
+            "C:/outside",
+            "C:\\outside",
         ] {
             assert!(
                 validate_ref_name(name).is_err(),
@@ -401,5 +469,121 @@ mod tests {
             );
         }
         assert!(validate_ref_name("refs/heads/main").is_ok());
+    }
+
+    /// `[FACT]` A ref that points at **another ref** is followed ✓ —
+    /// `refs/remotes/origin/HEAD` ✓ — and the answer is the **object
+    /// id** ✓, not the text of the pointer ✓.
+    #[test]
+    fn a_symbolic_ref_is_followed() {
+        let dir = unique_temp("symbolic");
+        let git_dir = dir.join(".git");
+        std::fs::create_dir_all(git_dir.join("refs/heads")).unwrap();
+        std::fs::write(
+            git_dir.join("refs/heads/main"),
+            "1234567890123456789012345678901234567890\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(git_dir.join("refs/remotes/origin")).unwrap();
+        std::fs::write(
+            git_dir.join("refs/remotes/origin/HEAD"),
+            "ref: refs/heads/main\n",
+        )
+        .unwrap();
+        let refs = Refs::open(&git_dir);
+        assert_eq!(
+            refs.resolve("refs/remotes/origin/HEAD").unwrap(),
+            Some("1234567890123456789012345678901234567890".to_string()),
+            "the symbolic ref was not followed"
+        );
+    }
+
+    /// `[FACT]` A chain of symbolic refs that points at **itself** must
+    /// not spin for ever ✓.
+    #[test]
+    fn a_symbolic_ref_cycle_is_refused() {
+        let dir = unique_temp("cycle");
+        let git_dir = dir.join(".git");
+        std::fs::create_dir_all(git_dir.join("refs/heads")).unwrap();
+        std::fs::write(git_dir.join("refs/heads/a"), "ref: refs/heads/b\n").unwrap();
+        std::fs::write(git_dir.join("refs/heads/b"), "ref: refs/heads/a\n").unwrap();
+        let refs = Refs::open(&git_dir);
+        let err = refs.resolve("refs/heads/a").unwrap_err();
+        assert!(
+            format!("{err}").contains("symbolic"),
+            "the error must say what happened: {err}"
+        );
+    }
+
+    /// `[FACT]` The temporary file is the **lock file** ✓ ⇒ it can never
+    /// be a valid ref name ✓ ⇒ updating one ref cannot truncate
+    /// another ✓.
+    #[test]
+    fn updating_one_ref_cannot_truncate_its_sibling() {
+        let repo = real_repo("sibling");
+        let refs = Refs::open(&repo.join(".git"));
+        let first = "1111111111111111111111111111111111111111";
+        let second = "2222222222222222222222222222222222222222";
+        refs.update("refs/heads/foo", None, first).unwrap();
+        refs.update("refs/heads/foo.lock-tmp", None, second)
+            .unwrap();
+        refs.update(
+            "refs/heads/foo",
+            Some(first),
+            "3333333333333333333333333333333333333333",
+        )
+        .unwrap();
+        assert_eq!(
+            refs.resolve("refs/heads/foo").unwrap(),
+            Some("3333333333333333333333333333333333333333".to_string())
+        );
+        assert_eq!(
+            refs.resolve("refs/heads/foo.lock-tmp").unwrap(),
+            Some(second.to_string()),
+            "the sibling ref was truncated by the update"
+        );
+    }
+
+    /// `[FACT]` The old-value check and the write happen **under the
+    /// lock** ✓ ⇒ it is a compare-and-swap ✓.
+    #[test]
+    fn a_locked_ref_refuses_a_second_writer() {
+        let repo = real_repo("locked");
+        let refs = Refs::open(&repo.join(".git"));
+        let lock = repo
+            .join(".git")
+            .join("refs")
+            .join("heads")
+            .join("topic.lock");
+        std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+        std::fs::write(&lock, "held").unwrap();
+        let err = refs
+            .update(
+                "refs/heads/topic",
+                None,
+                "1111111111111111111111111111111111111111",
+            )
+            .unwrap_err();
+        assert!(
+            format!("{err}").contains("locked"),
+            "the error must say what happened: {err}"
+        );
+    }
+
+    /// `[FACT]` A `packed-refs` that cannot be read is an **error** ✓ —
+    /// only a file that is **not there** means "no packed refs" ✓.
+    #[test]
+    fn an_unreadable_packed_refs_is_an_error_not_an_empty_one() {
+        let dir = unique_temp("unreadable");
+        let git_dir = dir.join(".git");
+        std::fs::create_dir_all(&git_dir).unwrap();
+        // `[FACT]` Bytes that are not UTF-8 ✓ ⇒ the file cannot be read
+        // as text ✓ ⇒ the refs in it must not look absent ✓.
+        std::fs::write(git_dir.join("packed-refs"), [0xff, 0xfe, 0x00]).unwrap();
+        let refs = Refs::open(&git_dir);
+        assert!(
+            refs.packed_refs().is_err(),
+            "an unreadable packed-refs must be an error"
+        );
     }
 }
