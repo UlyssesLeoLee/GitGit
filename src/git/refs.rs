@@ -304,6 +304,53 @@ impl Refs {
         Ok(out)
     }
 
+    /// Remove the ref called `name` ✓.
+    ///
+    /// `[FACT]` The ref must hold exactly `old` ✓ or the deletion is
+    /// **refused** ✓ ⇒ the same compare-and-swap as an update ✓ ⇒ two
+    /// writers cannot both delete a ref that moved ✓.
+    ///
+    /// `[FACT]` The lock is the **file's existence** ✓ ⇒ the handle can
+    /// go right away ✓ ⇒ the lock keeps other writers out until it is
+    /// removed ✓ ⇒ and it is removed **last** ✓ ⇒ so the ref is never
+    /// unprotected ✓.
+    pub fn delete(&self, name: &str, old: &str) -> Result<()> {
+        validate_ref_name(name)?;
+        let path = self.loose_path(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let file_name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let lock = path.with_file_name(format!("{file_name}.lock"));
+        // `create_new` is **exclusive** ✓ ⇒ a lock that is already there
+        // means somebody else is writing ✓ ⇒ refuse ✓.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock)
+            .map_err(|e| {
+                bad_name(&format!(
+                    "the reference {name:?} is locked by another writer: {e}"
+                ))
+            })?;
+        let outcome = (|| -> Result<()> {
+            let current = self.resolve(name)?;
+            if current.as_deref() != Some(old) {
+                return Err(bad_name(&format!(
+                    "the reference {name:?} does not hold {old:?} - the deletion was refused"
+                )));
+            }
+            std::fs::remove_file(&path)?;
+            Ok(())
+        })();
+        // The lock goes **last** ✓ ⇒ nobody sees an unprotected ref ✓.
+        let _ = std::fs::remove_file(&lock);
+        outcome
+    }
+
     /// Point the ref called `name` at `new` ✓.
     ///
     /// `[FACT]` When `old` is given ✓, the ref must hold exactly that ✓

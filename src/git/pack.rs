@@ -274,6 +274,40 @@ impl Packfile {
     /// resolved content ✓ ⇒ this scan therefore resolves the deltas ✓.
     pub fn objects(&self, lookup: ObjectLookup<'_>) -> Result<Vec<PackedObject>> {
         let mut out = Vec::new();
+        for (offset, kind, content) in self.walk(lookup)? {
+            let id = object_id_of(kind, &content);
+            out.push(PackedObject {
+                id,
+                kind,
+                offset,
+                size: content.len() as u64,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Every object in the pack ✓ — its **bytes** ✓.
+    ///
+    /// `[FACT]` A pack that a **client** sends has **no index** ✓ ⇒ the
+    /// objects have to be found by **walking** it ✓ ⇒ this is that walk ✓
+    /// ⇒ the deltas are **resolved** ✓ ⇒ the bytes are the object's own ✓
+    /// ⇒ they can be written into the store as they are ✓.
+    ///
+    /// `[INFERENCE]` A pack that arrives with **no index** is the one
+    /// case where the bytes matter more than the ids ✓ ⇒ a receiver
+    /// needs this ✓ and a reader with an index does not ✓.
+    pub fn unpack_all(&self, lookup: ObjectLookup<'_>) -> Result<Vec<(ObjectKind, Vec<u8>)>> {
+        Ok(self
+            .walk(lookup)?
+            .into_iter()
+            .map(|(_, kind, content)| (kind, content))
+            .collect())
+    }
+
+    /// Walk the objects in this pack ✓ — in the order they are written ✓
+    /// ⇒ each one's offset ✓, kind ✓ and bytes ✓.
+    fn walk(&self, lookup: ObjectLookup<'_>) -> Result<Vec<(u64, ObjectKind, Vec<u8>)>> {
+        let mut out = Vec::new();
         let mut at = 12usize;
         for _ in 0..self.count {
             let offset = at;
@@ -307,13 +341,7 @@ impl Packfile {
                     (kind, content, end)
                 }
             };
-            let id = object_id_of(kind, &content);
-            out.push(PackedObject {
-                id,
-                kind,
-                offset: offset as u64,
-                size: content.len() as u64,
-            });
+            out.push((offset as u64, kind, content));
             at = next;
         }
         Ok(out)
