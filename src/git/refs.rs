@@ -363,19 +363,26 @@ impl Refs {
                     "the reference {name:?} does not hold {old:?} - the deletion was refused"
                 )));
             }
+            // `[FACT]` The **packed** copy goes **first** ✓ ⇒ ⇒ ⇒ ⇒
+            // ⇒ because rewriting it can **fail** ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+            // ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+            // ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+            // ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+            //
+            // `[INFERENCE]` The other order is a **silent rollback** ✓ ⇒
+            // ⇒ ⇒ ⇒ ⇒ the loose file is gone ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+            // ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ and the **packed** entry is still there ✓
+            // ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+            // ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
             // The **loose** copy ✓ ⇒ gone ✓ ⇒ and a ref that was only
             // packed has **no** loose file ✓ ⇒ ⇒ which is **not** an
             // error ✓ ⇒ ⇒ it just means there was nothing to remove ✓.
+            self.remove_packed_ref(name)?;
             match std::fs::remove_file(&path) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(GitGitError::Io(e)),
             }
-            // The **packed** copy ✓ ⇒ it has to go too ✓ ⇒ ⇒ ⇒ else the
-            // ref is still there ✓ ⇒ ⇒ ⇒ behind the loose file that is
-            // now gone ✓ ⇒ ⇒ ⇒ at the **old** id ✓ ⇒ ⇒ ⇒ which reads as
-            // a silent rollback ✓.
-            self.remove_packed_ref(name)?;
             Ok(())
         })();
         // The lock goes **last** ✓ ⇒ nobody sees an unprotected ref ✓.
@@ -856,6 +863,57 @@ mod tests {
         assert!(
             packed.contains("refs/heads/other"),
             "the other ref must still be in the file: {packed}"
+        );
+    }
+
+    /// `[FACT]` A delete that **fails** must leave the ref **where it
+    /// was** ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    ///
+    /// `[INFERENCE]` That matters because the loose copy **shadows** the
+    /// packed one ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ so if the loose copy is removed
+    /// first ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ and then the packed rewrite fails ✓ ⇒
+    /// ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ the **old** packed value surfaces ✓ ⇒ ⇒ ⇒ ⇒ ⇒
+    /// ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+    /// ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    ///
+    /// `[INFERENCE]` So the packed rewrite goes **first** ✓ ⇒ ⇒ ⇒ ⇒ ⇒
+    /// ⇒ ⇒ ⇒ and if it fails ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ the loose copy is
+    /// **still there** ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+    /// ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    #[test]
+    fn a_delete_that_cannot_rewrite_the_packed_refs_leaves_the_ref_alone() {
+        let dir = unique_temp("deletefails");
+        let git_dir = dir.join(".git");
+        std::fs::create_dir_all(git_dir.join("refs/heads")).unwrap();
+        std::fs::write(
+            git_dir.join("packed-refs"),
+            "# pack-refs with: peeled fully-peeled sorted \n\
+1111111111111111111111111111111111111111 refs/heads/main\n",
+        )
+        .unwrap();
+        // The loose copy shadows the packed one ✓ ⇒ ⇒ ⇒ ⇒ and it holds
+        // the **newer** value ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+        let newer = "4444444444444444444444444444444444444444";
+        std::fs::write(git_dir.join("refs/heads/main"), format!("{newer}\n")).unwrap();
+        // A lock that is already there ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+        // ⇒ ⇒ ⇒ the rewrite cannot happen ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+        std::fs::write(git_dir.join("packed-refs.lock"), b"held").unwrap();
+        let refs = Refs::open(&git_dir);
+        let err = refs.delete("refs/heads/main", newer).unwrap_err();
+        assert!(
+            format!("{err}").contains("locked"),
+            "the error must say what happened: {err}"
+        );
+        // `[INFERENCE]` The loose copy must **still** be there ✓ ⇒ ⇒ ⇒
+        // ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+        assert!(
+            git_dir.join("refs/heads/main").is_file(),
+            "the loose ref must survive a failed delete"
+        );
+        assert_eq!(
+            refs.resolve("refs/heads/main").unwrap(),
+            Some(newer.to_string()),
+            "the ref must still hold the value it had"
         );
     }
 
