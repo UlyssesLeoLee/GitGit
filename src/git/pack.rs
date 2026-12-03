@@ -516,6 +516,23 @@ impl PackIndex {
         self.entries.get(id).copied()
     }
 
+    /// Every object id this index holds ✓.
+    ///
+    /// `[FACT]` The index holds **one id per object** ✓ ⇒ this is the
+    /// whole list ✓ ⇒ a reader that has to **enumerate** a pack's objects
+    /// starts here ✓ — the offsets alone cannot tell it how many ids
+    /// there are ✓.
+    ///
+    /// `[INFERENCE]` The list is **sorted** ✓ — the index does not keep
+    /// its ids in order ✓ (it keeps them in a map ✓) ⇒ a caller that
+    /// writes them out wants a **deterministic** order ✓ ⇒ sorting here
+    /// gives every caller the same one ✓.
+    pub fn ids(&self) -> Vec<[u8; 20]> {
+        let mut ids: Vec<[u8; 20]> = self.entries.keys().copied().collect();
+        ids.sort_unstable();
+        ids
+    }
+
     /// How many objects the index holds ✓.
     pub fn len(&self) -> usize {
         self.entries.len()
@@ -893,5 +910,23 @@ mod tests {
             objects_dir.display()
         );
         assert_eq!(out.stdout, content.to_vec());
+    }
+
+    /// `[FACT]` The index holds **one id per object** ✓ ⇒ `ids()` is the
+    /// whole list ✓ ⇒ and it is **sorted** ✓ ⇒ two callers get the same
+    /// order ✓ ⇒ a pack that is written twice comes out the same twice ✓.
+    #[test]
+    fn the_index_lists_every_object_it_holds() {
+        let mut writer = PackWriter::new();
+        let first = writer.add(ObjectKind::Blob, b"one\n");
+        let second = writer.add(ObjectKind::Blob, b"two\n");
+        let index = PackIndex::open(&writer.index()).unwrap();
+        let ids = index.ids();
+        assert_eq!(ids.len(), 2, "the index must list both objects");
+        let mut expected = vec![first, second];
+        expected.sort_unstable();
+        assert_eq!(ids, expected, "the list must be the two ids, sorted");
+        // And it agrees with the count ✓.
+        assert_eq!(ids.len(), index.len());
     }
 }
