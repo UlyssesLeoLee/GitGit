@@ -197,6 +197,26 @@ if (-not $ready) {
 }
 Write-Status "server ready"
 
+# `[FACT]` The **server** says which upload-pack it uses ✓ ⇒ read it
+# from the server's **own log** ✓ ⇒ not from this script's assumption ✓
+# ⇒ and print it ✓ ⇒ so the tier can assert on what the server said ✓
+# ⇒ a run that was on the wrong path is **red** ✓ ⇒ and not silently
+# green ✓.
+#
+# `[FACT]` The server's log carries **ANSI colour codes** ✓ ⇒ the text
+# `mode=` is split by them ✓ ⇒ they have to come off before the line can
+# be matched ✓.
+$serverLog = if (Test-Path $LogFile) { Get-Content -Raw $LogFile } else { '' }
+$plain = [regex]::Replace($serverLog, "$([char]27)\[[0-9;]*[A-Za-z]", '')
+$uploadPackMode = if ($plain -match 'the fetch path mode="?ours"?') {
+    'ours'
+} elseif ($plain -match 'the fetch path mode="?git"?') {
+    'git'
+} else {
+    'unknown'
+}
+Write-Status "upload-pack mode: $uploadPackMode"
+
 # 6. First clone --------------------------------------------------------
 $cloneDir = Join-Path $TmpRoot 'clone1'
 Write-Status "git clone (first)"

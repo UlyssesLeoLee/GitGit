@@ -101,6 +101,45 @@ pub fn hex(bytes: &[u8]) -> String {
     out
 }
 
+/// The bytes behind forty hex characters ✓.
+///
+/// `[FACT]` An object id is **forty hex characters** ✓ — twenty bytes ✓
+/// ⇒ the two forms are the same id ✓ ⇒ a reader that has an id in one
+/// form and needs the other needs this ✓.
+///
+/// `[FACT]` A hex character is one of `0-9` ✓ `a-f` ✓ `A-F` ✓ ⇒
+/// anything else is **not** an id ✓ ⇒ it is **refused** ✓ — a reader
+/// that guessed would look up an object that does not exist ✓.
+pub fn from_hex(text: &str) -> crate::error::Result<[u8; 20]> {
+    if text.len() != 40 {
+        return Err(crate::error::GitGitError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("an object id is forty hex characters, not {}", text.len()),
+        )));
+    }
+    let bytes = text.as_bytes();
+    let mut out = [0u8; 20];
+    for (index, slot) in out.iter_mut().enumerate() {
+        let high = nibble(bytes[index * 2])?;
+        let low = nibble(bytes[index * 2 + 1])?;
+        *slot = (high << 4) | low;
+    }
+    Ok(out)
+}
+
+/// One hex character's value ✓ — or an error ✓.
+fn nibble(byte: u8) -> crate::error::Result<u8> {
+    match byte {
+        b'0'..=b'9' => Ok(byte - b'0'),
+        b'a'..=b'f' => Ok(byte - b'a' + 10),
+        b'A'..=b'F' => Ok(byte - b'A' + 10),
+        _ => Err(crate::error::GitGitError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("a hex character is 0-9 or a-f, not {}", byte as char),
+        ))),
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
@@ -148,5 +187,33 @@ mod tests {
     fn the_digest_has_the_shape_git_expects() {
         assert_eq!(sha1(b"x").len(), 20);
         assert_eq!(sha1_hex(b"x").len(), 40);
+    }
+
+    /// `[FACT]` The hex form and the bytes are **the same id** ✓ ⇒ a
+    /// reader that has one and needs the other can go both ways ✓.
+    #[test]
+    fn hex_and_bytes_are_the_same_id() {
+        let bytes = sha1(b"hello");
+        let text = hex(&bytes);
+        assert_eq!(from_hex(&text).unwrap(), bytes);
+        // `[FACT]` Upper case is the same id ✓ — git prints lower case ✓
+        // but an id that arrives from a client may be either ✓.
+        assert_eq!(from_hex(&text.to_uppercase()).unwrap(), bytes);
+    }
+
+    /// `[FACT]` Anything that is **not** forty hex characters is **not an
+    /// id** ✓ ⇒ it is refused ✓ — a reader that guessed would look up
+    /// an object that does not exist ✓.
+    #[test]
+    fn something_that_is_not_an_id_is_refused() {
+        assert!(from_hex("abc").is_err(), "a short id must be refused");
+        assert!(
+            from_hex("0123456789abcdef0123456789abcdef0123456g").is_err(),
+            "a non-hex character must be refused"
+        );
+        assert!(
+            from_hex("0123456789abcdef0123456789abcdef01234567 ").is_err(),
+            "a trailing space must be refused"
+        );
     }
 }
