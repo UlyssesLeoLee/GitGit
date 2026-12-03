@@ -39,8 +39,9 @@ $ErrorActionPreference = 'Stop'
 
 # Per-worktree target dir so smoke.ps1's `git clone http://...` works
 # against a binary built against the current source (not the stale
-# 8/31 binary on the shared cache). The smoke script uses
-# Resolve-Binary from this same helper module.
+# 8/31 binary on the shared cache). smoke.ps1 reads `CARGO_TARGET_DIR`
+# directly, and it refuses a stale binary when it was told not to build
+# -- the same rule `Resolve-Binary` applies for the IT tier.
 $script:RegressionTargetDir = Join-Path (Get-RepoRoot) 'target-regression'
 $env:CARGO_TARGET_DIR = $script:RegressionTargetDir
 if (-not (Test-Path $script:RegressionTargetDir)) {
@@ -104,8 +105,14 @@ function Invoke-SmokeRun([string]$Mode, [string]$BindAddress) {
     # ⇒ the switch is the same one the product reads ✓ ⇒ the gate is not
     # testing a path the product cannot be put on ✓.
     $previous = $env:GITGIT_UPLOAD_PACK
-    if ($Mode -eq 'ours') { $env:GITGIT_UPLOAD_PACK = 'ours' }
-    else { Remove-Item Env:GITGIT_UPLOAD_PACK -ErrorAction SilentlyContinue }
+    $previousReceive = $env:GITGIT_RECEIVE_PACK
+    if ($Mode -eq 'ours') {
+        $env:GITGIT_UPLOAD_PACK = 'ours'
+        $env:GITGIT_RECEIVE_PACK = 'ours'
+    } else {
+        Remove-Item Env:GITGIT_UPLOAD_PACK -ErrorAction SilentlyContinue
+        Remove-Item Env:GITGIT_RECEIVE_PACK -ErrorAction SilentlyContinue
+    }
     try {
         $proc = Start-Process -FilePath $selfExe `
             -ArgumentList $smokeArgs `
@@ -115,6 +122,8 @@ function Invoke-SmokeRun([string]$Mode, [string]$BindAddress) {
     } finally {
         if ($null -eq $previous) { Remove-Item Env:GITGIT_UPLOAD_PACK -ErrorAction SilentlyContinue }
         else { $env:GITGIT_UPLOAD_PACK = $previous }
+        if ($null -eq $previousReceive) { Remove-Item Env:GITGIT_RECEIVE_PACK -ErrorAction SilentlyContinue }
+        else { $env:GITGIT_RECEIVE_PACK = $previousReceive }
     }
     $watch.Stop()
     return @{
@@ -240,6 +249,12 @@ Assert-Match -Run $run -Name 'st.upload_pack.the_git_path' `
 Assert-Match -Run $run -Name 'st.upload_pack.the_own_path' `
     -Pattern 'upload-pack mode: ours' -Actual $oursLogText `
     -Detail 'the server must say it is using this repository''s own upload-pack'
+Assert-Match -Run $run -Name 'st.receive_pack.the_git_path' `
+    -Pattern 'receive-pack mode: git' -Actual $logText `
+    -Detail 'the server must say it is using git''s binary for pushes on the default path'
+Assert-Match -Run $run -Name 'st.receive_pack.the_own_path' `
+    -Pattern 'receive-pack mode: ours' -Actual $oursLogText `
+    -Detail 'the server must say it is using this repository''s own receive-pack'
 
 # Final verdict line.
 Assert-Match -Run $run -Name 'st.verdict.pass_marker' `
