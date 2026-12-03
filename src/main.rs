@@ -262,7 +262,18 @@ async fn run_serve(config: Config) -> anyhow::Result<()> {
     let admin = std::sync::Arc::new(gitgit::server::auth::AdminCredentialStore::from_shared(
         resolved.credential,
     ));
-    let state = AppState::with_admin(config, vault, admin);
+    // `[FACT]` Which upload-pack answers a fetch ✓ — git's binary ✓ or
+    // this repository's own ✓ ⇒ it is read **once** ✓ ⇒ here ✓ ⇒ and
+    // the server's behaviour does not change under it ✓.
+    let upload_pack = gitgit::server::UploadPackMode::from_env();
+    tracing::info!(
+        mode = match upload_pack {
+            gitgit::server::UploadPackMode::Git => "git",
+            gitgit::server::UploadPackMode::Ours => "ours",
+        },
+        "the fetch path"
+    );
+    let state = AppState::with_admin(config, vault, admin).with_upload_pack(upload_pack);
     let router = server::build_router(state);
     let listener = tokio::net::TcpListener::bind(&bind)
         .await

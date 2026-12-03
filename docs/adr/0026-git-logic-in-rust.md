@@ -55,6 +55,21 @@
 
 `[FACT]` G4 是**分水岭** ✓：它之前，产品仍然需要 `git` 二进制 ✓；它之后，**服务器不再需要它** ✓。
 
+`[FACT]` **进度** ✓（2026-12-02 ✓）：
+
+| 车道 | 状态 |
+| --- | --- |
+| **G1** 对象层 ✓ | **已合** ✓（PR #134 ✓） |
+| **G2** 引用层 ✓ | **已合** ✓（PR #136 ✓） |
+| **G3** 打包层 ✓ | **已合** ✓（PR #138 ✓） |
+| **G4** 线上协议 ✓ | **引用通告已合** ✓（PR #140 ✓）⇒ **upload-pack 在 PR #141** ✓ ⇒ **receive-pack 还没** ✓ ⇒ **协议 v2 还没** ✓ |
+| **G5** 索引与工作树 ✓ | 未开工 ✓ |
+| **G6** 上层操作 ✓ | 未开工 ✓ |
+
+`[FACT]` G4 的**读**路径上**已经不需要** git 二进制 ✓ ⇒ 引用通告 ✓ 与 upload-pack ✓ 都是
+我们自己的 ✓ ⇒ 真 git 的 clone ✓ / fetch ✓ / push ✓ 对着我们的服务器**成功** ✓ ⇒ 而
+**推送**仍然走 git 的二进制 ✓ ⇒ receive-pack 还在**旧路**上 ✓。
+
 ## 4. 依赖政策
 
 `[FACT]` 依赖树里**没有** SHA-1 ✓（有 `sha2` ✓ —— 那是 SHA-256 ✓）也**没有** zlib ✓ ⇒ 两样都得**自己写** ✓。
@@ -74,7 +89,16 @@
 
 ## 6. 未验证
 
-- `[UNVERIFIED-FACT]` **逐车道的一致性还没开始验证** ✓ —— G1 尚未开工 ✓。
-- `[UNVERIFIED-FACT]` zlib 的 inflate 要覆盖**动态 Huffman** ✓ —— 这是最容易写错的一块 ✓ ⇒ 它的对照物是**真 git 写的松散对象** ✓ 与 **Python 的 zlib** ✓。
-- `[UNVERIFIED-FACT]` packfile 的 **delta** 解码（G3 ✓）是第二难的一块 ✓ ⇒ 对照物是真 git 造的**带 delta 的 packfile** ✓。
+- `[UNVERIFIED-FACT]` **逐车道的一致性还在进行中** ✓ —— G1 ✓ G2 ✓ G3 ✓ 各有**真 git 当对照物**的
+  测试 ✓ ⇒ G4 的**引用通告** ✓ 与 **upload-pack** ✓ 也有 ✓ ⇒ **还没做**的是 **receive-pack** ✓
+  ⇒ **协议 v2** ✓ ⇒ **G5** ✓ ⇒ **G6** ✓。
+- `[UNVERIFIED-FACT]` **upload-pack 的包是整个放进内存的** ✓ ⇒ 而旧路是**流式**的 ✓ ⇒ 一个很大的
+  仓库 ⇒ 内存跟着仓库长 ✓ ⇒ 这是**已知的上限** ✓ ⇒ 下一步要流式 ✓。
+- `[UNVERIFIED-FACT]` **算「客户端缺哪些」时会把它有的东西整段读一遍** ✓ ⇒ 那段历史里的
+  commit ✓ 树 ✓ **blob** ✓ 都要读出来 ✓ ⇒ 一次 fetch 的 I/O 与**历史长度**成正比 ✓ ⇒
+  而 git 的 `pack-objects --not` 只走 **commit 图** ✓ ⇒ 这是**已知的上限** ✓ ⇒ 下一步要
+  只走 commit 图 ✓。
+- `[UNVERIFIED-FACT]` **协商的多轮**只验了两轮 ✓ ⇒ 再多轮没验 ✓。
+- `[UNVERIFIED-FACT]` **thin pack** 没做 ✓ ⇒ 不写 delta ⇒ 不能 thin ✓ ⇒ 包里是**全部**对象 ✓。
+- `[UNVERIFIED-FACT]` **浅克隆**（shallow ✓）没做 ✓ ⇒ 客户端的 `deepen` ✓ 没处理 ✓。
 - `[PROPOSAL]` SHA-256 仓库（`extensions.objectFormat=sha256` ✓）**不在本 ADR 的范围内** ✓ ⇒ 先把 SHA-1 做对 ✓。

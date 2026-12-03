@@ -72,34 +72,76 @@ if (-not (Test-Path $smokePath)) {
     exit 2
 }
 
-# ── Run smoke.ps1 ──────────────────────────────────────────────────────────
-Write-Step "running pwsh $smokePath -Bind $Bind -RepoName $RepoName"
-$logFile = Join-Path (Get-LogRoot) ('smoke-{0}.log' -f (Get-Date).ToString('yyyyMMdd-HHmmss'))
-$sw = [System.Diagnostics.Stopwatch]::StartNew()
-# Re-enter the interpreter that is running this script rather than naming
-# it. `pwsh.exe` is the Windows spelling; on Linux the binary is `pwsh`,
-# and Start-Process then fails with "No such file or directory" while
-# blaming the working directory, which sends you looking in the wrong
-# place. $PID's own image is guaranteed present and version-exact.
+# ── Run smoke.ps1 — once per upload-pack ───────────────────────────────────
+#
+# `[FACT]` There are **two** upload-packs ✓ — git's **binary** ✓ and
+# this repository's **own** ✓ ⇒ and **both** have to be in the gate ✓
+# ⇒ the smoke run is done **twice** ✓ ⇒ once with each ✓ ⇒ a difference
+# between them shows up as a red milestone ✓ ⇒ and the old path stays
+# covered until it is removed ✓.
+#
+# `[FACT]` The second run uses **another port** ✓ ⇒ the first server has
+# not released the first one yet ✓ ⇒ a bind would fail ✓ ⇒ the run would
+# be red for the wrong reason ✓.
+Write-Step "running pwsh $smokePath -Bind $Bind -RepoName $RepoName (upload-pack: git) and the same on the own path"
 $selfExe = (Get-Process -Id $PID).Path
-# `-SkipBuild` has to reach smoke.ps1, because smoke.ps1 is where the build
-# actually happens. The orchestrator forwards the flag to every tier
-# (scripts/regression.ps1) and smoke.ps1 honours it -- but this tier used to
-# declare the switch and then drop it on the floor, so `-SkipBuild` still ran
-# a full `cargo build --locked` with smoke.ps1's hard-coded 600 s timeout.
-# That timeout is short enough to bite on a cold debug build when several
-# lanes build at once, and there was no way to opt out of it.
-$smokeArgs = @('-NoProfile','-File',$smokePath,'-Bind',$Bind,'-RepoName',$RepoName)
-if ($SkipBuild) { $smokeArgs += '-SkipBuild' }
-$proc = Start-Process -FilePath $selfExe `
-    -ArgumentList $smokeArgs `
-    -NoNewWindow -PassThru -Wait `
-    -RedirectStandardOutput $logFile `
-    -RedirectStandardError  "$logFile.err"
-$sw.Stop()
-$exit = $proc.ExitCode
 
-$logText = if (Test-Path $logFile) { Get-Content -Raw $logFile } else { '' }
+function Invoke-SmokeRun([string]$Mode, [string]$BindAddress) {
+    Write-Step "running pwsh $smokePath -Bind $BindAddress -RepoName $RepoName (upload-pack: $Mode)"
+    $log = Join-Path (Get-LogRoot) ('smoke-{0}-{1}.log' -f $Mode, (Get-Date).ToString('yyyyMMdd-HHmmss'))
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    # `-SkipBuild` has to reach smoke.ps1, because smoke.ps1 is where the build
+    # actually happens. The orchestrator forwards the flag to every tier
+    # (scripts/regression.ps1) and smoke.ps1 honours it -- but this tier used to
+    # declare the switch and then drop it on the floor, so `-SkipBuild` still ran
+    # a full `cargo build --locked` with smoke.ps1's hard-coded 600 s timeout.
+    # That timeout is short enough to bite on a cold debug build when several
+    # lanes build at once, and there was no way to opt out of it.
+    $smokeArgs = @('-NoProfile','-File',$smokePath,'-Bind',$BindAddress,'-RepoName',$RepoName)
+    if ($SkipBuild) { $smokeArgs += '-SkipBuild' }
+    # `[FACT]` The **server** reads the mode from the environment ✓ ⇒ the
+    # smoke process inherits it ✓ ⇒ the server it starts inherits it too ✓
+    # ⇒ the switch is the same one the product reads ✓ ⇒ the gate is not
+    # testing a path the product cannot be put on ✓.
+    $previous = $env:GITGIT_UPLOAD_PACK
+    if ($Mode -eq 'ours') { $env:GITGIT_UPLOAD_PACK = 'ours' }
+    else { Remove-Item Env:GITGIT_UPLOAD_PACK -ErrorAction SilentlyContinue }
+    try {
+        $proc = Start-Process -FilePath $selfExe `
+            -ArgumentList $smokeArgs `
+            -NoNewWindow -PassThru -Wait `
+            -RedirectStandardOutput $log `
+            -RedirectStandardError  "$log.err"
+    } finally {
+        if ($null -eq $previous) { Remove-Item Env:GITGIT_UPLOAD_PACK -ErrorAction SilentlyContinue }
+        else { $env:GITGIT_UPLOAD_PACK = $previous }
+    }
+    $watch.Stop()
+    return @{
+        Exit = $proc.ExitCode
+        LogText = if (Test-Path $log) { Get-Content -Raw $log } else { '' }
+        LogFile = $log
+        Elapsed = $watch.Elapsed
+    }
+}
+
+# The second port ✓ — one above the first ✓ ⇒ it is a different port ✓.
+$ownBind = $Bind
+if ($Bind -match ':(\d+)$') {
+    $ownBind = ($Bind -replace ':(\d+)$', '') + ':' + ([int]$Matches[1] + 1)
+}
+
+$sw = [System.Diagnostics.Stopwatch]::StartNew()
+$gitRun = Invoke-SmokeRun 'git' $Bind
+$oursRun = Invoke-SmokeRun 'ours' $ownBind
+$sw.Stop()
+
+$logFile = $gitRun.LogFile
+$logText = $gitRun.LogText
+$oursLogFile = $oursRun.LogFile
+$oursLogText = $oursRun.LogText
+$exit = $gitRun.Exit
+$oursExit = $oursRun.Exit
 
 # ── Milestone assertions ──────────────────────────────────────────────────
 # Each milestone is a phrase smoke.ps1 prints on success of that step.
@@ -179,16 +221,39 @@ foreach ($m in $milestones) {
     Assert-Match -Run $run -Name "st.milestone.$($m.Name)" `
         -Pattern $m.Pattern -Actual $logText `
         -Detail "expected smoke.ps1 output to contain '$($m.Pattern)'"
+    # `[FACT]` The **same** milestone must hold on the **own** path ✓ ⇒
+    # the two paths are held to the same standard ✓ ⇒ a milestone that
+    # only the old path reaches is a difference the gate must see ✓.
+    Assert-Match -Run $run -Name "st.milestone.ours.$($m.Name)" `
+        -Pattern $m.Pattern -Actual $oursLogText `
+        -Detail "expected smoke.ps1 output to contain '$($m.Pattern)' on the own upload-pack path"
 }
+
+# `[FACT]` The **server** says which upload-pack it uses ✓ ⇒ smoke.ps1
+# reads that out of the server's own log ✓ ⇒ and prints it ✓ ⇒ this
+# assertion is on what the server said ✓ ⇒ not on the tier's assumption
+# ✓ ⇒ a run that was supposed to be on one path and was on the other is
+# red here ✓ ⇒ and not silently green ✓.
+Assert-Match -Run $run -Name 'st.upload_pack.the_git_path' `
+    -Pattern 'upload-pack mode: git' -Actual $logText `
+    -Detail 'the server must say it is using git''s binary on the default path'
+Assert-Match -Run $run -Name 'st.upload_pack.the_own_path' `
+    -Pattern 'upload-pack mode: ours' -Actual $oursLogText `
+    -Detail 'the server must say it is using this repository''s own upload-pack'
 
 # Final verdict line.
 Assert-Match -Run $run -Name 'st.verdict.pass_marker' `
     -Pattern 'gitgit MVP smoke test: PASS' -Actual $logText
+Assert-Match -Run $run -Name 'st.verdict.ours.pass_marker' `
+    -Pattern 'gitgit MVP smoke test: PASS' -Actual $oursLogText
 
 # Exit-code parity.
 Assert-Equal -Run $run -Name 'st.smoke_exit_code.is_zero' `
     -Expected 0 -Actual $exit `
     -Detail "smoke.ps1 exit=$exit"
+Assert-Equal -Run $run -Name 'st.smoke_exit_code.ours.is_zero' `
+    -Expected 0 -Actual $oursExit `
+    -Detail "smoke.ps1 (own upload-pack) exit=$oursExit"
 
 # Milestone count contract. The tier asserts every milestone
 # individually above, so a FLOOR could never be the sole cause of red: a
@@ -209,17 +274,23 @@ $presentMilestones = @($milestones | Where-Object { $logText -match $_.Pattern }
 Assert-Equal -Run $run -Name 'st.milestone_count.meets_baseline' `
     -Expected $expectedMilestones -Actual $presentMilestones `
     -Detail "expected=$expectedMilestones present=$presentMilestones (baseline=$baselineMilestones -SkipBuild=$SkipBuild table=$($milestones.Count))"
+$presentOurs = @($milestones | Where-Object { $oursLogText -match $_.Pattern }).Count
+Assert-Equal -Run $run -Name 'st.milestone_count.ours.meets_baseline' `
+    -Expected $expectedMilestones -Actual $presentOurs `
+    -Detail "expected=$expectedMilestones present=$presentOurs (the own upload-pack path)"
 
 # ── Report ─────────────────────────────────────────────────────────────────
 $outJson = Join-Path (Get-LogRoot) ('st-{0}.json' -f (Get-Date).ToString('yyyyMMdd-HHmmss'))
 $report = Write-RegressionReport -Run $run -OutFile $outJson
 Write-Host ''
 Write-Host '── ST summary ──'
-Write-Host ('  smoke.ps1 exit      : {0}' -f $exit)
+Write-Host ('  smoke.ps1 exit      : {0} (git path) / {1} (own path)' -f $exit, $oursExit)
 Write-Host ('  duration            : {0}' -f (Format-Duration $sw.Elapsed.TotalSeconds))
 Write-Host ('  milestones present  : {0} / {1} (expected={2}, baseline={3})' -f $presentMilestones, $milestones.Count, $expectedMilestones, $baselineMilestones)
+Write-Host ('  milestones (own)    : {0} / {1} (expected={2})' -f $presentOurs, $milestones.Count, $expectedMilestones)
 Write-Host ('  regression cases    : pass={0} fail={1} skip={2}' -f $run.Pass, $run.Fail, $run.Skip)
 Write-Host ('  smoke log           : {0}' -f $logFile)
+Write-Host ('  smoke log (own)     : {0}' -f $oursLogFile)
 Write-Host ('  json report         : {0}' -f $outJson)
 if ($run.SetupError) { exit 2 }
 if ($run.Fail -gt 0) { exit 1 }

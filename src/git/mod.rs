@@ -18,10 +18,17 @@
 //!   structured kinds (tree ✓, commit ✓) are written down ✓.
 //! - [`zlib`] — the compression Git's objects are stored in ✓, written
 //!   here because nothing in the dependency tree can read it ✓.
-//! - [`odb`] — the **loose** object store ✓: where an object that is
-//!   not in a packfile lives ✓, and how it is read and written ✓.
+//! - [`odb`] — the **object store** ✓: where an object that is not in a
+//!   packfile lives ✓, how it is read and written ✓, and how an object
+//!   that **is** in a packfile is found ✓.
 //! - [`refs`] — the **references** ✓: `HEAD` ✓, the loose refs ✓, and
 //!   `packed-refs` ✓.
+//! - [`pack`] — the **packfiles** ✓: reading them ✓, writing them ✓,
+//!   and the index that says where each object is ✓.
+//! - [`protocol`] — the **wire protocol** ✓: the pkt-lines ✓, the
+//!   reference advertisement ✓, and the services' capabilities ✓.
+//! - [`reachable`] — **which objects a client needs** ✓: the walk from
+//!   a commit through its trees and its history ✓.
 //!
 //! # What is still to come
 //!
@@ -29,13 +36,16 @@
 //! ✓, the wire protocol ✓, the index and the working tree ✓, and the
 //! porcelain ✓.
 //!
-//! `[INFERENCE]` Until the packfiles exist ✓, an object that is not
-//! loose is **not found** ✓ rather than found wrong ✓.
+//! `[INFERENCE]` The wire protocol is **half** done ✓ — the reference
+//! advertisement is this repository's own ✓ ⇒ but the **data** still
+//! travels through git's binary ✓ ⇒ the next slice replaces that too ✓.
 
 pub mod object;
 pub mod odb;
 pub mod pack;
 pub mod protocol;
+pub mod reachable;
 pub mod refs;
 pub mod sha1;
+pub mod upload_pack;
 pub mod zlib;
