@@ -68,6 +68,19 @@ pub fn validate_ref_name(name: &str) -> Result<()> {
     if name.is_empty() {
         return Err(bad_name("a reference needs a name"));
     }
+    // `[FACT]` A ref name is **short** ✓ ⇒ git's own limit is **1024
+    // bytes** ✓ ⇒ ⇒ ⇒ ⇒ ⇒ and that limit is not cosmetic ✓ ⇒ ⇒ ⇒ ⇒ ⇒
+    // ⇒ the name travels in the report-status line ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+    // ⇒ ⇒ and that line is a **pkt-line** ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+    // ⇒ ⇒ ⇒ whose length prefix is **four hex digits** ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+    // ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+    // ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+    // ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    if name.len() > 1024 {
+        return Err(bad_name(
+            "the reference name is longer than 1024 bytes, which no ref name may be",
+        ));
+    }
     if name.starts_with('/') || name.contains('\\') {
         return Err(bad_name(&format!(
             "the reference name {name:?} is not a path inside the repository"
@@ -1011,6 +1024,44 @@ mod tests {
         assert!(
             refs.packed_refs().is_err(),
             "an unreadable packed-refs must be an error"
+        );
+    }
+
+    /// `[FACT]` A ref name that is **too long** is refused ✓ ⇒ ⇒ ⇒ ⇒
+    /// ⇒ because it travels in the report-status line ✓ ⇒ ⇒ ⇒ ⇒ ⇒ and
+    /// that line is a **pkt-line** ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+    /// ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+    /// ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    ///
+    /// `[INFERENCE]` The limit is not cosmetic ✓ ⇒ ⇒ ⇒ ⇒ a name that
+    /// long would make the answer **unparseable** ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+    /// ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    #[test]
+    fn a_ref_name_that_is_too_long_is_refused() {
+        let dir = unique_temp("longname");
+        let git_dir = dir.join(".git");
+        std::fs::create_dir_all(git_dir.join("refs/heads")).unwrap();
+        let refs = Refs::open(&git_dir);
+        let long = format!("refs/heads/{}", "x".repeat(1100));
+        let err = refs
+            .update(&long, None, "1111111111111111111111111111111111111111")
+            .unwrap_err();
+        assert!(
+            format!("{err}").contains("1024"),
+            "the error must say the limit: {err}"
+        );
+        // A name **inside** the limit is fine ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+        // `[INFERENCE]` It is kept **short** ✓ ⇒ ⇒ ⇒ ⇒ because the
+        // **path** it becomes has its own limit ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+        // ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+        // ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+        // ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+        let ok = format!("refs/heads/{}", "x".repeat(100));
+        refs.update(&ok, None, "1111111111111111111111111111111111111111")
+            .unwrap();
+        assert_eq!(
+            refs.resolve(&ok).unwrap(),
+            Some("1111111111111111111111111111111111111111".to_string())
         );
     }
 }

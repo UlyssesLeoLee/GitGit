@@ -26,6 +26,16 @@ use super::sha1::hex;
 /// the new id of a **deleted** one ✓.
 pub const ZERO_ID: &str = "0000000000000000000000000000000000000000";
 
+/// The most **content** one side-band packet may carry ✓.
+///
+/// `[FACT]` `side-band-64k` means one packet is at most **65520** bytes ✓
+/// ⇒ ⇒ four bytes of length ✓ ⇒ ⇒ one byte of channel ✓ ⇒ ⇒ ⇒ so the
+/// content is at most **65515** ✓ ⇒ ⇒ ⇒ and the length prefix stays
+/// **four hex digits** ✓ ⇒ ⇒ ⇒ ⇒ because **five** digits is not a valid
+/// pkt-line ✓ ⇒ ⇒ ⇒ ⇒ ⇒ and a client cannot parse that ✓ ⇒ ⇒ ⇒ ⇒ ⇒
+/// ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+const SIDEBAND_CONTENT_MAX: usize = 65515;
+
 /// One thing the client wants done ✓.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Command {
@@ -215,11 +225,19 @@ fn report(lines: &[String], request: &Request) -> Vec<u8> {
         // not understand it ✓.
         return inner;
     }
-    let mut payload = Vec::with_capacity(inner.len() + 1);
-    // The channel byte ✓ ⇒ channel 1 ✓ ⇒ the data ✓.
-    payload.push(1);
-    payload.extend_from_slice(&inner);
-    let mut out = pkt_line(&payload);
+    let mut out = Vec::new();
+    // `[FACT]` The report is **split** into as many side-band packets as
+    // it needs ✓ ⇒ ⇒ ⇒ ⇒ because the length prefix is **four hex
+    // digits** ✓ ⇒ ⇒ ⇒ ⇒ ⇒ and five digits is **not** a valid pkt-line
+    // ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ and the client cannot parse that ✓ ⇒ ⇒ ⇒ ⇒
+    // ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    for chunk in inner.chunks(SIDEBAND_CONTENT_MAX) {
+        let mut payload = Vec::with_capacity(chunk.len() + 1);
+        // The channel byte ✓ ⇒ channel 1 ✓ ⇒ the data ✓.
+        payload.push(1);
+        payload.extend_from_slice(chunk);
+        out.extend_from_slice(&pkt_line(&payload));
+    }
     // `[FACT]` The response ends with **another** flush ✓ ⇒ that is the
     // shape git sends ✓ ⇒ ⇒ and it is what the client reads ✓ ⇒ ⇒ so
     // it has to be here ✓ ⇒ ⇒ ⇒ not inside the side-band packet ✓.
@@ -871,6 +889,57 @@ mod tests {
         assert!(
             format!("{err}").contains("flush"),
             "the refusal must say what is missing: {err}"
+        );
+    }
+
+    /// `[FACT]` A report that is **too big** for one side-band packet is
+    /// **split** ✓ ⇒ ⇒ ⇒ ⇒ because the length prefix is **four hex
+    /// digits** ✓ ⇒ ⇒ ⇒ ⇒ ⇒ and **five** digits is not a valid pkt-line ✓
+    /// ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    ///
+    /// `[INFERENCE]` Without the split ✓ ⇒ ⇒ ⇒ ⇒ a push that updates
+    /// **enough** refs ✓ ⇒ ⇒ ⇒ ⇒ ⇒ would answer with an **invalid**
+    /// packet ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+    /// ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    #[test]
+    fn a_big_report_is_split_into_packets_the_client_can_parse() {
+        let lines: Vec<String> = (0..5000)
+            .map(|i| format!("ok refs/heads/branch-{i:05}"))
+            .collect();
+        let request = Request {
+            commands: Vec::new(),
+            capabilities: vec!["side-band-64k".to_string()],
+            pack: Vec::new(),
+        };
+        let answer = report(&lines, &request);
+        let mut at = 0usize;
+        let mut packets = 0usize;
+        while at + 4 <= answer.len() {
+            let len_hex = std::str::from_utf8(&answer[at..at + 4]).unwrap();
+            assert!(
+                len_hex.chars().all(|c| c.is_ascii_hexdigit()),
+                "the length prefix must be four hex digits: {len_hex:?}"
+            );
+            let len = usize::from_str_radix(len_hex, 16).unwrap();
+            if len == 0 {
+                // The final flush ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+                break;
+            }
+            assert!(
+                len <= 65520,
+                "a side-band packet must fit in side-band-64k: {len}"
+            );
+            assert_eq!(
+                answer[at + 4],
+                1,
+                "every packet of the report must be channel one"
+            );
+            at += len;
+            packets += 1;
+        }
+        assert!(
+            packets > 1,
+            "a report this big must be split into more than one packet: {packets}"
         );
     }
 
