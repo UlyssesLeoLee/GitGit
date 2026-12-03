@@ -265,15 +265,25 @@ async fn run_serve(config: Config) -> anyhow::Result<()> {
     // `[FACT]` Which upload-pack answers a fetch ✓ — git's binary ✓ or
     // this repository's own ✓ ⇒ it is read **once** ✓ ⇒ here ✓ ⇒ and
     // the server's behaviour does not change under it ✓.
-    let upload_pack = gitgit::server::UploadPackMode::from_env();
+    let upload_pack = gitgit::server::ProtocolMode::from_env(gitgit::server::UPLOAD_PACK_ENV);
+    let receive_pack = gitgit::server::ProtocolMode::from_env(gitgit::server::RECEIVE_PACK_ENV);
     tracing::info!(
         mode = match upload_pack {
-            gitgit::server::UploadPackMode::Git => "git",
-            gitgit::server::UploadPackMode::Ours => "ours",
+            gitgit::server::ProtocolMode::Git => "git",
+            gitgit::server::ProtocolMode::Ours => "ours",
         },
         "the fetch path"
     );
-    let state = AppState::with_admin(config, vault, admin).with_upload_pack(upload_pack);
+    tracing::info!(
+        mode = match receive_pack {
+            gitgit::server::ProtocolMode::Git => "git",
+            gitgit::server::ProtocolMode::Ours => "ours",
+        },
+        "the push path"
+    );
+    let state = AppState::with_admin(config, vault, admin)
+        .with_upload_pack(upload_pack)
+        .with_receive_pack(receive_pack);
     let router = server::build_router(state);
     let listener = tokio::net::TcpListener::bind(&bind)
         .await
