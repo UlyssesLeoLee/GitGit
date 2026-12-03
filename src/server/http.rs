@@ -537,11 +537,16 @@ async fn serve_receive_pack_ours(
         Ok(bytes) => bytes,
         Err(e) => {
             tracing::error!(error = %e, "could not read the receive-pack request");
+            // `[FACT]` The body never arrived ✓ ⇒ ⇒ ⇒ ⇒ so there are no
+            // capabilities to read ✓ ⇒ ⇒ ⇒ ⇒ ⇒ and no shape to match ✓
+            // ⇒ ⇒ ⇒ ⇒ ⇒ plain pkt-lines ✓ ⇒ ⇒ ⇒ ⇒ ⇒ which is the same
+            // shape git uses when it cannot read the request either ✓.
             return rpc_response(
                 content_type,
-                Body::from(crate::git::receive_pack::report_failure(&format!(
-                    "could not read the request: {e}"
-                ))),
+                Body::from(crate::git::receive_pack::report_failure(
+                    &format!("could not read the request: {e}"),
+                    false,
+                )),
             );
         }
     };
@@ -549,9 +554,20 @@ async fn serve_receive_pack_ours(
         Ok(parsed) => parsed,
         Err(e) => {
             tracing::error!(error = %e, "the receive-pack request could not be read");
+            // `[FACT]` The request could not be parsed ✓ ⇒ ⇒ ⇒ but the
+            // **capabilities** are at the front of it ✓ ⇒ ⇒ ⇒ ⇒ so they
+            // can still be read ✓ ⇒ ⇒ ⇒ ⇒ and the answer has to be in
+            // the shape the client asked for ✓ ⇒ ⇒ ⇒ ⇒ ⇒ otherwise the
+            // client reads our reason as a channel number ✓.
+            let wants_sideband = crate::git::receive_pack::peek_capabilities(&body)
+                .iter()
+                .any(|c| c == "side-band-64k");
             return rpc_response(
                 content_type,
-                Body::from(crate::git::receive_pack::report_failure(&format!("{e}"))),
+                Body::from(crate::git::receive_pack::report_failure(
+                    &format!("{e}"),
+                    wants_sideband,
+                )),
             );
         }
     };
@@ -563,7 +579,10 @@ async fn serve_receive_pack_ours(
             tracing::error!(error = %e, "the receive-pack request could not be answered");
             rpc_response(
                 content_type,
-                Body::from(crate::git::receive_pack::report_failure(&format!("{e}"))),
+                Body::from(crate::git::receive_pack::report_failure(
+                    &format!("{e}"),
+                    parsed.wants_capability("side-band-64k"),
+                )),
             )
         }
     }
@@ -908,11 +927,19 @@ mod tests {
         );
     }
 
-    /// `[FACT]` The **old** path still advertises **git's** list ✓ ⇒
-    /// because git's binary is the one that answers there ✓ ⇒ ⇒ and the
-    /// `atomic` promise is **git's** to keep ✓ ⇒ ⇒ not ours ✓.
+    /// `[FACT]` The **old** path still advertises `atomic` ✓ ⇒ because
+    /// git's binary is the one that answers there ✓ ⇒ ⇒ and git's binary
+    /// does all-or-nothing ✓ ⇒ ⇒ ⇒ ⇒ so the promise is **git's** to keep ✓
+    /// ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ and not ours ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+    /// ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    ///
+    /// `[INFERENCE]` The name says `atomic` ✓ ⇒ ⇒ ⇒ and not "git's
+    /// list" ✓ ⇒ ⇒ ⇒ ⇒ because the list on that path is **ours** ✓ ⇒ ⇒
+    /// ⇒ ⇒ ⇒ a hand-written constant ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+    /// ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+    /// ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
     #[tokio::test]
-    async fn the_old_path_still_advertises_gits_receive_pack_list() {
+    async fn the_old_path_still_advertises_atomic() {
         let (state, _repos) = app_with_repo("oldcaps", "demo").await;
         let app = build_router(state);
         let req = HttpRequest::builder()

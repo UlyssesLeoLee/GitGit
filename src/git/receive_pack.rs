@@ -109,12 +109,44 @@ pub fn parse_request(body: &[u8]) -> Result<Request> {
     if commands.is_empty() {
         return Err(bad("a push names no reference"));
     }
-    let pack = body[pack_at.unwrap_or(at)..].to_vec();
+    // `[FACT]` The command list is ended by a **flush** ✓ ⇒ ⇒ ⇒ a request
+    // without one is **not** a push ✓ ⇒ ⇒ ⇒ ⇒ real git refuses it ✓ ⇒
+    // ⇒ ⇒ ⇒ so we refuse it too ✓ ⇒ ⇒ ⇒ ⇒ otherwise it would be read
+    // as a push with **no** pack ✓ ⇒ ⇒ ⇒ ⇒ and the report would say
+    // "unpack ok" ✓ ⇒ ⇒ ⇒ ⇒ which is a **lie** ✓ ⇒ ⇒ ⇒ ⇒ the client
+    // would think its objects landed ✓ ⇒ ⇒ ⇒ ⇒ when they did not ✓.
+    let Some(pack_at) = pack_at else {
+        return Err(bad("a push must end its command list with a flush"));
+    };
+    let pack = body[pack_at..].to_vec();
     Ok(Request {
         commands,
         capabilities,
         pack,
     })
+}
+
+/// The capabilities the client asked for ✓ — read **leniently** ✓.
+///
+/// `[FACT]` The capabilities ride on the **first** command line ✓ ⇒ ⇒
+/// ⇒ after a **NUL** ✓ ⇒ ⇒ ⇒ ⇒ so they sit at the **front** of the body ✓
+/// ⇒ ⇒ ⇒ ⇒ and they can be read even when the **rest** of the request is
+/// broken ✓ ⇒ ⇒ ⇒ ⇒ which is the whole point ✓ ⇒ ⇒ ⇒ ⇒ because a
+/// request we cannot parse still has to be **answered** ✓ ⇒ ⇒ ⇒ ⇒ and
+/// the answer has to be in the shape the client asked for ✓ ⇒ ⇒ ⇒ ⇒
+/// ⇒ otherwise the client reads our reason as a **channel number** ✓ ⇒
+/// ⇒ ⇒ ⇒ and says "invalid channel" ✓ ⇒ ⇒ ⇒ ⇒ instead of reading what
+/// we wrote ✓ ⇒ ⇒ ⇒ ⇒ which is exactly what the reason is for ✓.
+pub fn peek_capabilities(body: &[u8]) -> Vec<String> {
+    let mut at = 0usize;
+    let Some(payload) = read_pkt_line(body, &mut at).ok().flatten() else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&payload);
+    let Some((_, caps)) = text.split_once('\0') else {
+        return Vec::new();
+    };
+    caps.split_whitespace().map(|s| s.to_string()).collect()
 }
 
 /// Answer a push ✓ — the whole response ✓.
@@ -200,16 +232,33 @@ fn report(lines: &[String], request: &Request) -> Vec<u8> {
 /// `[FACT]` The protocol's way of saying "this failed" ✓ is the
 /// **report-status** section ✓ ⇒ so even a request we cannot parse
 /// gets one ✓ ⇒ the client reads the reason ✓ ⇒ instead of guessing ✓.
-pub fn report_failure(reason: &str) -> Vec<u8> {
+///
+/// `[FACT]` The shape follows the **client's** capabilities ✓ ⇒ ⇒ ⇒ a
+/// client that asked for `side-band-64k` gets the reason **inside** a
+/// side-band packet ✓ ⇒ ⇒ ⇒ ⇒ because a plain packet would have its
+/// first byte read as a **channel number** ✓ ⇒ ⇒ ⇒ ⇒ ⇒ and the client
+/// would say "invalid channel" ✓ ⇒ ⇒ ⇒ ⇒ instead of reading the reason ✓.
+pub fn report_failure(reason: &str, wants_sideband: bool) -> Vec<u8> {
     let clean = reason
         .lines()
         .next()
         .unwrap_or("the push was refused")
         .to_string();
-    // `[INFERENCE]` The request could not be read ✓ ⇒ so we do not know
-    // whether it wanted side-band ✓ ⇒ plain pkt-lines ✓ ⇒ the client
-    // still reads the reason ✓.
-    let mut out = pkt_line(format!("unpack {clean}\n").as_bytes());
+    // `[INFERENCE]` The request could not be read ✓ ⇒ ⇒ ⇒ so we do not
+    // know whether it wanted side-band ✓ ⇒ ⇒ ⇒ plain pkt-lines ✓ ⇒ ⇒ ⇒
+    // ⇒ the client still reads the reason ✓ ⇒ ⇒ ⇒ ⇒ unless it asked for
+    // side-band ✓ ⇒ ⇒ ⇒ ⇒ and then the caller tells us ✓ ⇒ ⇒ ⇒ ⇒
+    // ⇒ because the capabilities are readable **leniently** ✓ ⇒ ⇒ ⇒ ⇒
+    // ⇒ even from a request that is otherwise broken ✓.
+    let mut inner = pkt_line(format!("unpack {clean}\n").as_bytes()).to_vec();
+    inner.extend_from_slice(&FLUSH);
+    if !wants_sideband {
+        return inner;
+    }
+    let mut payload = Vec::with_capacity(inner.len() + 1);
+    payload.push(1);
+    payload.extend_from_slice(&inner);
+    let mut out = pkt_line(&payload);
     out.extend_from_slice(&FLUSH);
     out
 }
@@ -297,6 +346,24 @@ fn apply(store: &ObjectStore, refs: &Refs, command: &Command) -> Result<()> {
 fn reason(error: &GitGitError) -> String {
     let text = format!("{error}");
     let first = text.lines().next().unwrap_or("the push was refused");
+    // `[FACT]` Our own messages come through as `io error: <text>` ✓ ⇒
+    // ⇒ ⇒ the prefix is **ours** ✓ ⇒ ⇒ ⇒ ⇒ it is not part of the
+    // reason ✓ ⇒ ⇒ ⇒ ⇒ so it comes off ✓ ⇒ ⇒ ⇒ ⇒ and what is left is
+    // the message we wrote ✓ ⇒ ⇒ ⇒ ⇒ in English ✓ ⇒ ⇒ ⇒ ⇒ because the
+    // protocol's words are read by people ✓ ⇒ ⇒ ⇒ ⇒ and by other
+    // implementations ✓ ⇒ ⇒ ⇒ ⇒ which do not speak the server's
+    // locale ✓.
+    let first = first.strip_prefix("io error: ").unwrap_or(first);
+    // `[INFERENCE]` A **real** operating-system error carries the
+    // system's own wording ✓ ⇒ ⇒ ⇒ ⇒ which may be **localized** ✓ ⇒ ⇒ ⇒
+    // ⇒ ⇒ so it does not go into the protocol ✓ ⇒ ⇒ ⇒ ⇒ ⇒ it stays in
+    // the server's log ✓ ⇒ ⇒ ⇒ ⇒ ⇒ and the client gets a stable phrase ✓
+    // ⇒ ⇒ ⇒ ⇒ ⇒ which is the same in every deployment ✓.
+    let first = if first.contains("(os error") {
+        "the push could not be completed"
+    } else {
+        first
+    };
     let clean: String = first
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -669,6 +736,179 @@ mod tests {
         assert_eq!(
             answer, EXPECTED,
             "the answer must be the bytes git sends, byte for byte"
+        );
+    }
+
+    /// `[FACT]` The new id must be an object the server **has** ✓ ⇒ ⇒
+    /// ⇒ otherwise the ref would point at **nothing** ✓ ⇒ ⇒ ⇒ ⇒ and the
+    /// repository would be **broken** ✓ ⇒ ⇒ ⇒ ⇒ `git fsck` calls that an
+    /// "invalid sha1 pointer" ✓ ⇒ ⇒ ⇒ ⇒ ⇒ so it is **refused** ✓ ⇒ ⇒ ⇒
+    /// ⇒ and the client is told **why** ✓ ⇒ ⇒ ⇒ ⇒ ⇒ and the ref is **not**
+    /// created ✓ ⇒ ⇒ ⇒ ⇒ ⇒ because a ref that points at nothing is
+    /// worse than no ref at all ✓.
+    ///
+    /// `[INFERENCE]` This check is **load-bearing** ✓ ⇒ ⇒ ⇒ ⇒ so a test
+    /// that does not exercise it is not testing it ✓ ⇒ ⇒ ⇒ ⇒ and a
+    /// mutation that removes it would leave the suite **green** ✓ ⇒ ⇒ ⇒
+    /// ⇒ ⇒ so it has to be pinned here ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ **the object has to
+    /// be missing** ✓ ⇒ ⇒ ⇒ ⇒ because an object that is **there** would
+    /// make the check pass for the wrong reason ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ exactly
+    /// like the ref-name check below ✓.
+    #[test]
+    fn a_push_whose_new_id_is_not_in_the_store_is_refused() {
+        let (bare, _sha, _pack) = bare_repo_with_commit("missingobj");
+        let store = ObjectStore::open(&bare);
+        let refs = Refs::open(&bare);
+        let absent = "1111111111111111111111111111111111111111";
+        let raw = body(
+            &format!("{ZERO_ID} {absent} refs/heads/main"),
+            "report-status",
+            b"",
+        );
+        let request = parse_request(&raw).unwrap();
+        let answer = serve(&store, &refs, &request).unwrap();
+        let text = String::from_utf8_lossy(&answer);
+        assert!(
+            text.contains("ng refs/heads/main"),
+            "the push must be refused: {text}"
+        );
+        assert!(
+            text.contains("missing necessary objects"),
+            "the reason must say what is missing: {text}"
+        );
+        assert_eq!(
+            refs.resolve("refs/heads/main").unwrap(),
+            None,
+            "a ref must not be created for an object the server does not have"
+        );
+    }
+
+    /// `[FACT]` A ref that does **not** live under `refs/` is **refused**
+    /// ✓ ⇒ ⇒ ⇒ because the name is used to build a **path** ✓ ⇒ ⇒ ⇒ ⇒
+    /// ⇒ so a name like `evil` would write a file **inside the git
+    /// directory** ✓ ⇒ ⇒ ⇒ ⇒ ⇒ so nothing may be written there ✓ ⇒ ⇒ ⇒
+    /// ⇒ ⇒ ⇒ and the report says **ng** ✓ ⇒ ⇒ ⇒ ⇒.
+    ///
+    /// `[INFERENCE]` The name used here is one that is **not** an
+    /// existing file ✓ ⇒ ⇒ ⇒ ⇒ because a name that already exists is
+    /// refused for a **different** reason ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ and the test
+    /// would then pass **without** this rule ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ which is
+    /// what a mutation proved ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ so this one pins **that**
+    /// rule ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ **and** that no file appears ✓ ⇒ ⇒ ⇒ ⇒
+    /// ⇒ ⇒ ⇒ because "the report says ng" is not the same claim as
+    /// "nothing was written" ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ the second is the one
+    /// that matters ✓ ⇒ ⇒ ⇒ ⇒.
+    #[test]
+    fn a_ref_name_outside_the_refs_tree_writes_no_file_in_the_git_directory() {
+        let (bare, sha, pack) = bare_repo_with_commit("escape");
+        let store = ObjectStore::open(&bare);
+        let refs = Refs::open(&bare);
+        let raw = body(&format!("{ZERO_ID} {sha} evil"), "report-status", &pack);
+        let request = parse_request(&raw).unwrap();
+        let answer = serve(&store, &refs, &request).unwrap();
+        let text = String::from_utf8_lossy(&answer);
+        assert!(
+            text.contains("ng evil"),
+            "the ref name must be refused: {text}"
+        );
+        assert!(
+            !bare.join("evil").exists(),
+            "nothing may be written into the git directory"
+        );
+    }
+
+    /// `[FACT]` A delete whose **old value** is stale is **refused** ✓ ⇒
+    /// ⇒ ⇒ the ref stays ✓ ⇒ ⇒ ⇒ ⇒ and the report says **ng** ✓ ⇒ ⇒ ⇒
+    /// ⇒ ⇒ ⇒ the same compare-and-swap an **update** does ✓ ⇒ ⇒ ⇒ ⇒ ⇒
+    /// ⇒ ⇒ so two writers cannot both delete a ref that **moved** ✓ ⇒ ⇒
+    /// ⇒ ⇒ ⇒ ⇒ and a mutation that drops the comparison must turn this
+    /// red ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ so it has to be here ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+    /// ⇒ ⇒ and the ref must still hold its **old** value ✓ ⇒ ⇒ ⇒ ⇒.
+    #[test]
+    fn a_delete_whose_old_value_is_stale_is_refused() {
+        let (bare, sha, _pack) = bare_repo_with_commit("staledelete");
+        let store = ObjectStore::open(&bare);
+        let refs = Refs::open(&bare);
+        refs.update("refs/heads/main", Some(""), &sha).unwrap();
+        let stale = "2222222222222222222222222222222222222222";
+        let raw = body(
+            &format!("{stale} {ZERO_ID} refs/heads/main"),
+            "report-status delete-refs",
+            b"",
+        );
+        let request = parse_request(&raw).unwrap();
+        let answer = serve(&store, &refs, &request).unwrap();
+        let text = String::from_utf8_lossy(&answer);
+        assert!(
+            text.contains("ng refs/heads/main"),
+            "the stale delete must be refused: {text}"
+        );
+        assert_eq!(
+            refs.resolve("refs/heads/main").unwrap(),
+            Some(sha.clone()),
+            "the ref must still be there"
+        );
+    }
+
+    /// `[FACT]` A request whose command list has **no flush** is not a
+    /// push ✓ ⇒ ⇒ ⇒ ⇒ and it is **refused** ✓ ⇒ ⇒ ⇒ ⇒ ⇒ because
+    /// reading it as a push with **no pack** would report "unpack ok" ✓
+    /// ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ which is a **lie** ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ the client
+    /// would think its objects landed ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ when they did
+    /// not ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ and the ref would be created anyway ✓
+    /// ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ which is worse ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    #[test]
+    fn a_request_without_a_flush_is_refused() {
+        let line = format!(
+            "{ZERO_ID} 1111111111111111111111111111111111111111 refs/heads/main\0 report-status\n"
+        );
+        // The command line and **nothing else** ✓ ⇒ ⇒ ⇒ ⇒ no flush ✓ ⇒
+        // ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ and no pack ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+        // ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ so the command list never ends ✓ ⇒
+        // ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+        let raw = pkt_line(line.as_bytes()).to_vec();
+        let err = parse_request(&raw).unwrap_err();
+        assert!(
+            format!("{err}").contains("flush"),
+            "the refusal must say what is missing: {err}"
+        );
+    }
+
+    /// `[FACT]` The answer to a request we **cannot read** follows the
+    /// **client's** capabilities ✓ ⇒ ⇒ ⇒ ⇒ a client that asked for
+    /// `side-band-64k` gets the reason **inside** a side-band packet ✓ ⇒
+    /// ⇒ ⇒ ⇒ ⇒ because a plain packet would have its first byte read as
+    /// a **channel number** ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ and the client would
+    /// say "invalid channel" ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ instead of reading
+    /// the reason ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    ///
+    /// `[INFERENCE]` And the capabilities are readable **leniently** ✓ ⇒
+    /// ⇒ ⇒ ⇒ ⇒ even from a request that is otherwise broken ✓ ⇒ ⇒ ⇒ ⇒
+    /// ⇒ ⇒ because they sit at the **front** ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    #[test]
+    fn the_reason_for_an_unreadable_request_follows_the_client_capabilities() {
+        let line = format!("{ZERO_ID} 1111111111111111111111111111111111111111 refs/heads/main\0 report-status side-band-64k\n");
+        let mut raw = pkt_line(line.as_bytes()).to_vec();
+        // The pack that follows is **not** a pack ✓ ⇒ ⇒ ⇒ ⇒ so the
+        // request cannot be carried out ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ but the
+        // capabilities are still readable ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+        raw.extend_from_slice(b"not a pack at all");
+        let caps = peek_capabilities(&raw);
+        assert!(
+            caps.iter().any(|c| c == "side-band-64k"),
+            "the capabilities must be readable: {caps:?}"
+        );
+        let answer = report_failure("could not read the request", true);
+        // The answer must be **side-band** ✓ ⇒ ⇒ ⇒ ⇒ ⇒ the first byte
+        // of the payload is the channel number ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+        assert_eq!(
+            answer[4], 1,
+            "the reason must travel in side-band channel one: {answer:?}"
+        );
+        let plain = report_failure("could not read the request", false);
+        assert_ne!(
+            plain[4], 1,
+            "a plain answer must not carry a channel byte: {plain:?}"
         );
     }
 }

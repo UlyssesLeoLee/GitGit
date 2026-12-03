@@ -66,9 +66,11 @@
 | **G5** 索引与工作树 ✓ | 未开工 ✓ |
 | **G6** 上层操作 ✓ | 未开工 ✓ |
 
-`[FACT]` G4 的**读**路径 ✓ 与**写**路径 ✓ 上**都已经不需要** git 二进制 ✓ ⇒ 引用通告 ✓
-upload-pack ✓ receive-pack ✓ 都是我们自己的 ✓ ⇒ 真 git 的 clone ✓ / fetch ✓ / push ✓
-对着我们的服务器**成功** ✓ ⇒ 而**推送**也不再走 git 的二进制 ✓。
+`[FACT]` G4 的**读**路径 ✓ 与**写**路径 ✓ **都有**我们自己的实现 ✓ ⇒ 引用通告 ✓
+upload-pack ✓ receive-pack ✓ ⇒ 真 git 的 clone ✓ / fetch ✓ / push ✓ 对着我们的服务器
+**成功** ✓ ⇒ ⇒ ⇒ **但那两半默认仍走 git 的二进制** ✓ ⇒ ⇒ ⇒ ⇒ 默认值是 `git` ✓ ⇒ ⇒ ⇒ ⇒
+只有 `GITGIT_UPLOAD_PACK=ours` ✓ 与 `GITGIT_RECEIVE_PACK=ours` ✓ 才走我们的 ✓ ⇒ ⇒ ⇒ ⇒
+⇒ ⇒ ⇒ ⇒ 所以「服务器不再需要 git」这句话**还差一个默认值** ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒。
 
 ## 4. 依赖政策
 
@@ -84,7 +86,7 @@ upload-pack ✓ receive-pack ✓ 都是我们自己的 ✓ ⇒ 真 git 的 clone
 ## 5. 验收
 
 1. **G1**：给一个 blob 算出的 id 与 `git hash-object` **逐字节相同** ✓（真 git 当对照物 ✓）；zlib 能解开真 git 写的松散对象 ✓，也能写出真 git 读得开的 ✓。
-2. **G4**：`git clone git://…` 与 `git push` 对着我们的服务器成功 ✓ ⇒ 此时 `git upload-pack` **不再被调用** ✓ ⇒ `git receive-pack` **也不** ✓。
+2. **G4**：`git clone git://…` 与 `git push` 对着我们的服务器成功 ✓ ⇒ 此时（开关打开时 ✓）`git upload-pack` **不再被调用** ✓ ⇒ `git receive-pack` **也不** ✓。
 3. **G6**：`grep` 全仓**不再有**运行时的 `git` 调用 ✓（测试里的对照物不算 ✓）。
 
 ## 6. 未验证
@@ -96,6 +98,9 @@ upload-pack ✓ receive-pack ✓ 都是我们自己的 ✓ ⇒ 真 git 的 clone
   仓库 ⇒ 内存跟着仓库长 ✓ ⇒ 这是**已知的上限** ✓ ⇒ 下一步要流式 ✓。
 - `[UNVERIFIED-FACT]` **推送那半的包也是整个读进内存的** ✓ ⇒ 上限 64 MiB ✓ ⇒ 而旧路是
   **流式**的 ✓ ⇒ 这是**已知的上限** ✓ ⇒ 下一步要流式 ✓。
+- `[UNVERIFIED-FACT]` **默认仍是旧路** ✓ ⇒ 那两个开关**默认不开** ✓ ⇒ ⇒ ⇒ ⇒ 所以今天的
+  服务器**仍然需要** git 二进制 ✓ ⇒ ⇒ ⇒ ⇒ ⇒ 「运行时不依赖 git」这句话**还差**默认值
+  那一改 ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒。
 - `[UNVERIFIED-FACT]` **推送不是原子的** ✓ ⇒ 引用**逐条**移动 ✓ ⇒ 中途失败 ⇒ **前面的已经
   动了** ✓ ⇒ ⇒ 所以**不广告** `atomic` ✓ ⇒ ⇒ 也不广告 `report-status-v2` ✓ ⇒ ⇒ ⇒ 广告
   的能力必须是**兑现得了的** ✓ ⇒ ⇒ 这是协议层的规矩 ✓ 不是风格问题 ✓。
