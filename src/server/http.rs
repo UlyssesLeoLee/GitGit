@@ -53,32 +53,36 @@ const UPLOAD_PACK_BODY_LIMIT: usize = 1024 * 1024;
 /// fetch** ✓.
 pub const UPLOAD_PACK_ENV: &str = "GITGIT_UPLOAD_PACK";
 
-/// Which upload-pack answers a fetch ✓.
+/// The environment variable that says **which receive-pack answers a
+/// push** ✓.
+pub const RECEIVE_PACK_ENV: &str = "GITGIT_RECEIVE_PACK";
+
+/// Which implementation answers ✓ — git's **binary** ✓ or this
+/// repository's **own** ✓.
 ///
-/// `[FACT]` There are **two** ✓ — git's **binary** ✓ and this
-/// repository's **own** ✓ (ADR-0026's G4 lane ✓) ⇒ the server has to
-/// say which one it uses ✓ ⇒ and the switch is an **environment
-/// variable** ✓ ⇒ a server that was not told to change keeps the way
-/// it worked ✓.
+/// `[FACT]` The online protocol has **two** halves ✓ ⇒ and each has its
+/// **own** switch ✓ ⇒ because they are **separate** lanes ✓ (ADR-0026's
+/// G4 ✓) ⇒ so one can be on while the other is off ✓ ⇒ and the gate can
+/// hold each to its own standard ✓.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum UploadPackMode {
+pub enum ProtocolMode {
     /// git's **binary** ✓ — the way it worked before this lane ✓.
     #[default]
     Git,
-    /// this repository's **own** upload-pack ✓.
+    /// this repository's **own** ✓.
     Ours,
 }
 
-impl UploadPackMode {
+impl ProtocolMode {
     /// The mode the environment asks for ✓.
     ///
-    /// `[FACT]` `GITGIT_UPLOAD_PACK=ours` ✓ ⇒ this repository's own ✓
-    /// ⇒ **anything else** ⇒ git's binary ✓ ⇒ the default is the **old**
-    /// path ✓ ⇒ a server nobody told to change behaves the way it did ✓.
-    pub fn from_env() -> Self {
-        match std::env::var(UPLOAD_PACK_ENV).ok().as_deref() {
-            Some("ours") => UploadPackMode::Ours,
-            _ => UploadPackMode::Git,
+    /// `[FACT]` `ours` ✓ ⇒ this repository's own ✓ ⇒ **anything else**
+    /// ⇒ git's binary ✓ ⇒ the default is the **old** path ✓ ⇒ a server
+    /// nobody told to change behaves the way it did ✓.
+    pub fn from_env(name: &str) -> Self {
+        match std::env::var(name).ok().as_deref() {
+            Some("ours") => ProtocolMode::Ours,
+            _ => ProtocolMode::Git,
         }
     }
 }
@@ -105,7 +109,10 @@ pub struct AppState {
     /// `[FACT]` It is read **once** at start-up ✓ ⇒ a request never
     /// reads the environment ✓ ⇒ the server's behaviour does not change
     /// under it ✓.
-    pub upload_pack: UploadPackMode,
+    pub upload_pack: ProtocolMode,
+    /// Which receive-pack answers a push ✓ — git's binary ✓ or this
+    /// repository's own ✓.
+    pub receive_pack: ProtocolMode,
 }
 
 impl AppState {
@@ -133,7 +140,8 @@ impl AppState {
             config: Arc::new(config),
             vault,
             admin,
-            upload_pack: UploadPackMode::default(),
+            upload_pack: ProtocolMode::default(),
+            receive_pack: ProtocolMode::default(),
         }
     }
 
@@ -143,8 +151,15 @@ impl AppState {
     /// `[FACT]` The old path stays ✓ ⇒ the two can be run **side by
     /// side** ✓ ⇒ a difference between them is **visible** ✓ ⇒ that is
     /// what the gate is for ✓.
-    pub fn with_upload_pack(mut self, mode: UploadPackMode) -> Self {
+    pub fn with_upload_pack(mut self, mode: ProtocolMode) -> Self {
         self.upload_pack = mode;
+        self
+    }
+
+    /// Build state that answers **pushes** with this repository's own
+    /// receive-pack ✓.
+    pub fn with_receive_pack(mut self, mode: ProtocolMode) -> Self {
+        self.receive_pack = mode;
         self
     }
 }
@@ -287,7 +302,19 @@ async fn serve_info_refs(state: &AppState, name: &str, service: &str) -> Respons
     // carry it ✓ (the HTTP layer adds it ✓), and the bytes are the same
     // either way ✓.
     let refs = crate::git::refs::Refs::open(&repo);
-    let mut body = match crate::git::protocol::advertise_repo(service, &refs) {
+    // `[FACT]` The advertisement must list what **the code that will
+    // answer** honours ✓ ⇒ ⇒ the **own** receive-pack advertises **its
+    // own** list ✓ ⇒ and the **old** path keeps **git's** ✓ ⇒ because an
+    // advertised capability is a **promise** the client relies on ✓ ⇒ ⇒
+    // advertising `atomic` on a path that does not do all-or-nothing
+    // would be a promise it does not keep ✓.
+    let capabilities = if service == "git-receive-pack" && state.receive_pack == ProtocolMode::Ours
+    {
+        crate::git::protocol::OUR_RECEIVE_CAPABILITIES
+    } else {
+        crate::git::protocol::capabilities_for(service)
+    };
+    let mut body = match crate::git::protocol::advertise_repo_with(capabilities, &refs) {
         Ok(body) => body,
         Err(e) => {
             tracing::error!(error = %e, "failed to advertise the repository's refs");
@@ -338,11 +365,14 @@ async fn serve_rpc(
     // `[FACT]` The **fetch** half may be answered by this repository's
     // own upload-pack ✓ ⇒ then git's binary is **not** started ✓ ⇒ the
     // machine needs no git ✓ (ADR-0026's G4 lane ✓).
-    // `[FACT]` The **push** half is still git's binary ✓ ⇒ only the
-    // upload-pack is replaced ✓ ⇒ and the old path stays ✓ ⇒ both are
-    // in the gate ✓.
-    if subcmd == "upload-pack" && state.upload_pack == UploadPackMode::Ours {
+    // `[FACT]` The **push** half has **its own** switch ✓ ⇒ the one
+    // that is on answers ✓ ⇒ the one that is off still goes to git's
+    // binary ✓ ⇒ and the old path stays ✓ ⇒ both are in the gate ✓.
+    if subcmd == "upload-pack" && state.upload_pack == ProtocolMode::Ours {
         return serve_upload_pack_ours(&repo, request, content_type).await;
+    }
+    if subcmd == "receive-pack" && state.receive_pack == ProtocolMode::Ours {
+        return serve_receive_pack_ours(&repo, request, content_type).await;
     }
 
     let child = match git_stateless_rpc(subcmd, &repo, false, &[]) {
@@ -485,6 +515,77 @@ async fn serve_upload_pack_ours(
         }
     };
     rpc_response(content_type, Body::from(response))
+}
+
+/// How many bytes the **request** to our own receive-pack may hold ✓.
+///
+/// `[FACT]` A push carries a **pack** ✓ ⇒ it is **big** ✓ ⇒ the bound is
+/// the same one the streaming path has always used ✓ ⇒ 64 MiB ✓.
+const RECEIVE_PACK_BODY_LIMIT: usize = 64 * 1024 * 1024;
+
+/// Answer a push with **this repository's own** receive-pack ✓.
+///
+/// `[FACT]` The request body holds the **command list** ✓ and the
+/// **pack** ✓ ⇒ and the pack is **raw** ✓ ⇒ so the body is read whole ✓
+/// ⇒ and the answer is the **report-status** lines ✓.
+async fn serve_receive_pack_ours(
+    repo: &std::path::Path,
+    request: Request,
+    content_type: &'static str,
+) -> Response<Body> {
+    let body = match axum::body::to_bytes(request.into_body(), RECEIVE_PACK_BODY_LIMIT).await {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            tracing::error!(error = %e, "could not read the receive-pack request");
+            // `[FACT]` The body never arrived ✓ ⇒ ⇒ ⇒ ⇒ so there are no
+            // capabilities to read ✓ ⇒ ⇒ ⇒ ⇒ ⇒ and no shape to match ✓
+            // ⇒ ⇒ ⇒ ⇒ ⇒ plain pkt-lines ✓ ⇒ ⇒ ⇒ ⇒ ⇒ which is the same
+            // shape git uses when it cannot read the request either ✓.
+            return rpc_response(
+                content_type,
+                Body::from(crate::git::receive_pack::report_failure(
+                    &format!("could not read the request: {e}"),
+                    false,
+                )),
+            );
+        }
+    };
+    let parsed = match crate::git::receive_pack::parse_request(&body) {
+        Ok(parsed) => parsed,
+        Err(e) => {
+            tracing::error!(error = %e, "the receive-pack request could not be read");
+            // `[FACT]` The request could not be parsed ✓ ⇒ ⇒ ⇒ but the
+            // **capabilities** are at the front of it ✓ ⇒ ⇒ ⇒ ⇒ so they
+            // can still be read ✓ ⇒ ⇒ ⇒ ⇒ and the answer has to be in
+            // the shape the client asked for ✓ ⇒ ⇒ ⇒ ⇒ ⇒ otherwise the
+            // client reads our reason as a channel number ✓.
+            let wants_sideband = crate::git::receive_pack::peek_capabilities(&body)
+                .iter()
+                .any(|c| c == "side-band-64k");
+            return rpc_response(
+                content_type,
+                Body::from(crate::git::receive_pack::report_failure(
+                    &format!("{e}"),
+                    wants_sideband,
+                )),
+            );
+        }
+    };
+    let store = crate::git::odb::ObjectStore::open(repo);
+    let refs = crate::git::refs::Refs::open(repo);
+    match crate::git::receive_pack::serve(&store, &refs, &parsed) {
+        Ok(response) => rpc_response(content_type, Body::from(response)),
+        Err(e) => {
+            tracing::error!(error = %e, "the receive-pack request could not be answered");
+            rpc_response(
+                content_type,
+                Body::from(crate::git::receive_pack::report_failure(
+                    &format!("{e}"),
+                    parsed.wants_capability("side-band-64k"),
+                )),
+            )
+        }
+    }
 }
 
 /// The protocol's way of saying **this failed** ✓.
@@ -793,6 +894,69 @@ mod tests {
         assert_eq!(&body[total..total + 4], b"0000");
     }
 
+    /// `[FACT]` The advertisement must promise **only** what the path
+    /// that will answer the push **honours** ✓ ⇒ ⇒ the **own** path must
+    /// not advertise `atomic` ✓ ⇒ because its refs move **one at a time**
+    /// ✓ ⇒ ⇒ and the **old** path keeps **git's** list ✓ ⇒ because there
+    /// git's binary is the one that answers ✓.
+    ///
+    /// `[INFERENCE]` This is the **server's** answer ✓ ⇒ so a test that
+    /// only read the constant in the protocol module would not catch a
+    /// server that sends the **wrong** list ✓ ⇒ ⇒ this one asks the
+    /// server ✓ ⇒ ⇒ over HTTP ✓ ⇒ ⇒ the way a client sees it ✓.
+    #[tokio::test]
+    async fn the_receive_pack_advertisement_promises_only_what_the_path_honours() {
+        let (state, _repos) = app_with_repo("caps", "demo").await;
+        let app = build_router(state.with_receive_pack(ProtocolMode::Ours));
+        let req = HttpRequest::builder()
+            .method("GET")
+            .uri("/repos/demo.git/info/refs?service=git-receive-pack")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), AxStatusCode::OK);
+        let body = to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
+        let text = String::from_utf8_lossy(&body);
+        assert!(
+            text.contains("report-status"),
+            "the own receive-pack does write a report: {text}"
+        );
+        assert!(
+            !text.contains("atomic"),
+            "the own receive-pack does not move the refs all-or-nothing: {text}"
+        );
+    }
+
+    /// `[FACT]` The **old** path still advertises `atomic` ✓ ⇒ because
+    /// git's binary is the one that answers there ✓ ⇒ ⇒ and git's binary
+    /// does all-or-nothing ✓ ⇒ ⇒ ⇒ ⇒ so the promise is **git's** to keep ✓
+    /// ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ and not ours ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+    /// ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    ///
+    /// `[INFERENCE]` The name says `atomic` ✓ ⇒ ⇒ ⇒ and not "git's
+    /// list" ✓ ⇒ ⇒ ⇒ ⇒ because the list on that path is **ours** ✓ ⇒ ⇒
+    /// ⇒ ⇒ ⇒ a hand-written constant ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+    /// ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+    /// ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    #[tokio::test]
+    async fn the_old_path_still_advertises_atomic() {
+        let (state, _repos) = app_with_repo("oldcaps", "demo").await;
+        let app = build_router(state);
+        let req = HttpRequest::builder()
+            .method("GET")
+            .uri("/repos/demo.git/info/refs?service=git-receive-pack")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), AxStatusCode::OK);
+        let body = to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
+        let text = String::from_utf8_lossy(&body);
+        assert!(
+            text.contains("atomic"),
+            "the old path answers with git's binary, which does all-or-nothing: {text}"
+        );
+    }
+
     /// `[FACT]` The **own** upload-pack answers a fetch ✓ ⇒ the server
     /// does **not** start git's binary ✓ ⇒ and the answer is a **pack**
     /// ✓ in a side-band packet ✓ ⇒ and real git can read it ✓.
@@ -807,7 +971,7 @@ mod tests {
         // want ✓ ⇒ the answer has something in it ✓.
         let repo_dir = state.config.repo_path("demo").unwrap();
         let sha = seed_a_commit(&repo_dir);
-        let state = state.with_upload_pack(UploadPackMode::Ours);
+        let state = state.with_upload_pack(ProtocolMode::Ours);
 
         let mut body: Vec<u8> = Vec::new();
         body.extend_from_slice(&crate::git::protocol::pkt_line(

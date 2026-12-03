@@ -61,7 +61,8 @@ pub fn service_announcement(service: &str) -> Vec<u8> {
 pub const UPLOAD_CAPABILITIES: &str =
     "multi_ack multi_ack_detailed thin-pack ofs-delta side-band-64k agent=gitgit";
 
-/// The capabilities **receive-pack** advertises ✓.
+/// The capabilities **receive-pack** advertises ✓ — the ones **git's
+/// binary** honours ✓.
 ///
 /// `[FACT]` The two services have **different** capability lists ✓:
 /// `multi_ack` is upload-pack's ✓, and `report-status` ✓ `delete-refs` ✓
@@ -70,14 +71,37 @@ pub const UPLOAD_CAPABILITIES: &str =
 /// `[INFERENCE]` Advertising a capability the service does not have is a
 /// promise the client will rely on ✓ so the list must be **that service's** ✓.
 ///
-/// `[FACT]` The receive-pack side is **still git's binary** ✓ — so its list
-/// is the one git understands ✓ — and it shrinks when this repository
-/// implements its own ✓ (ADR-0026's G4 lane ✓).
+/// `[FACT]` **This** list is the one **git's binary** honours ✓ ⇒ it is
+/// what goes out on the **old** path ✓ ⇒ and the **own** path advertises
+/// [`OUR_RECEIVE_CAPABILITIES`] ✓ ⇒ because that is the list **this
+/// repository** honours ✓ (ADR-0026's G4 lane ✓).
 pub const RECEIVE_CAPABILITIES: &str =
     "report-status report-status-v2 delete-refs side-band-64k ofs-delta atomic quiet agent=gitgit";
 
+/// The capabilities **this repository's own** receive-pack advertises ✓.
+///
+/// `[FACT]` The list must be **what the implementation honours** ✓ ⇒ an
+/// advertised capability is a **promise** the client will rely on ✓ ⇒
+///
+/// - `report-status` ✓ — the answer is the **report-status** section ✓;
+/// - `delete-refs` ✓ — an all-zero new id **deletes** the ref ✓;
+/// - `side-band-64k` ✓ — the answer may travel in **channel 1** ✓;
+/// - `ofs-delta` ✓ — the client's pack may carry **offset deltas** ✓ and
+///   they are resolved ✓;
+/// - `agent=gitgit` ✓ — the server says who it is ✓.
+///
+/// `[FACT]` Two are **missing** ✓ and **must** stay missing ✓:
+/// `atomic` ✓ — the refs move **one at a time** ✓ ⇒ a failure halfway
+/// leaves the earlier ones moved ✓ ⇒ so an all-or-nothing push is **not**
+/// what this implementation does ✓ ⇒ advertising it would be a promise it
+/// does not keep ✓.
+/// `report-status-v2` ✓ — the report is the **version one** shape ✓ ⇒ so
+/// the version two shape is not the one that goes out ✓.
+pub const OUR_RECEIVE_CAPABILITIES: &str =
+    "report-status delete-refs side-band-64k ofs-delta agent=gitgit";
+
 /// The capabilities of one service ✓.
-fn capabilities_for(service: &str) -> &'static str {
+pub fn capabilities_for(service: &str) -> &'static str {
     match service {
         "git-receive-pack" => RECEIVE_CAPABILITIES,
         _ => UPLOAD_CAPABILITIES,
@@ -92,7 +116,17 @@ fn capabilities_for(service: &str) -> &'static str {
 /// `capabilities^{}` ✓ — because that is how a client learns the server
 /// is alive and what it can do ✓.
 pub fn advertise(service: &str, refs: &[(String, String)]) -> Vec<u8> {
-    let capabilities = capabilities_for(service);
+    advertise_with(capabilities_for(service), refs)
+}
+
+/// The advertisement with **these** capabilities ✓.
+///
+/// `[FACT]` The capabilities ride on the **first** ref ✓ ⇒ and they are
+/// **given** here ✓ ⇒ not derived ✓ ⇒ because the caller may have to
+/// **add** one ✓ ⇒ `symref=HEAD:<target>` ✓ ⇒ which says which branch
+/// `HEAD` names ✓ ⇒ and a client picks its **initial branch** from it ✓
+/// ⇒ so dropping it would make the client guess ✓.
+pub fn advertise_with(capabilities: &str, refs: &[(String, String)]) -> Vec<u8> {
     let mut out = Vec::new();
     if refs.is_empty() {
         let mut line = Vec::new();
@@ -133,9 +167,20 @@ pub fn advertise(service: &str, refs: &[(String, String)]) -> Vec<u8> {
 /// with the name `capabilities^{}` ✓ — and no `HEAD` ✓, because
 /// an unborn branch has no id ✓.
 pub fn advertise_repo(service: &str, refs: &Refs) -> Result<Vec<u8>> {
+    advertise_repo_with(capabilities_for(service), refs)
+}
+
+/// The advertisement of a repository ✓ — with **these** capabilities ✓.
+///
+/// `[FACT]` The capabilities are **given** ✓ ⇒ not derived ✓ ⇒ because
+/// the **server** knows which implementation will answer the push ✓ ⇒
+/// and the client must be told what **that** one honours ✓ ⇒ ⇒ the list
+/// and the implementation have to **agree** ✓ ⇒ ⇒ so the caller picks
+/// the list that matches the code that will run ✓.
+pub fn advertise_repo_with(capabilities: &str, refs: &Refs) -> Result<Vec<u8>> {
     let mut list = refs.all_refs()?;
     let head = refs.head()?;
-    let mut capabilities = String::from(capabilities_for(service));
+    let mut capabilities = String::from(capabilities);
     if let Some((target, id)) = head {
         capabilities.push_str(" symref=HEAD:");
         capabilities.push_str(&target);
@@ -143,7 +188,10 @@ pub fn advertise_repo(service: &str, refs: &Refs) -> Result<Vec<u8>> {
         list.push(("HEAD".to_string(), id));
     }
     list.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(advertise(service, &list))
+    // `[FACT]` The capabilities computed **here** ✓ — with the
+    // `symref=HEAD:` ✓ — are the ones that go out ✓ ⇒ passing them on
+    // is the only way the client learns which branch `HEAD` names ✓.
+    Ok(advertise_with(&capabilities, &list))
 }
 
 /// Read one packet from `bytes` ✓.
@@ -287,6 +335,45 @@ mod tests {
         assert!(receive.contains("report-status"), "got: {receive}");
     }
 
+    /// `[FACT]` The **own** receive-pack advertises **only** what it
+    /// honours ✓ ⇒ `atomic` is **not** in the list ✓ ⇒ because the refs
+    /// move **one at a time** ✓ ⇒ ⇒ and `report-status-v2` is **not** in
+    /// it ✓ ⇒ because the report is the **version one** shape ✓.
+    ///
+    /// `[INFERENCE]` An advertised capability is a **promise** ✓ ⇒ a test
+    /// that only checked a capability was **present** would never catch a
+    /// promise that is **broken** ✓ ⇒ ⇒ so this one checks the ones that
+    /// must be **absent** ✓ ⇒ ⇒ and those are the ones that would make a
+    /// client rely on something this implementation does not do ✓.
+    #[test]
+    fn the_own_receive_pack_does_not_advertise_what_it_does_not_do() {
+        assert!(
+            !OUR_RECEIVE_CAPABILITIES.contains("atomic"),
+            "the own receive-pack does not move the refs all-or-nothing: {OUR_RECEIVE_CAPABILITIES}"
+        );
+        assert!(
+            !OUR_RECEIVE_CAPABILITIES.contains("report-status-v2"),
+            "the own receive-pack writes the version one report: {OUR_RECEIVE_CAPABILITIES}"
+        );
+        for promised in ["report-status", "delete-refs", "side-band-64k"] {
+            assert!(
+                OUR_RECEIVE_CAPABILITIES.contains(promised),
+                "the own receive-pack does honour {promised}: {OUR_RECEIVE_CAPABILITIES}"
+            );
+        }
+        // The bytes that go out must be **that** list ✓ ⇒ so a test that
+        // only read the constant would not catch a caller that sends
+        // another one ✓.
+        let refs = vec![(
+            "refs/heads/main".to_string(),
+            "1111111111111111111111111111111111111111".to_string(),
+        )];
+        let body =
+            String::from_utf8_lossy(&advertise_with(OUR_RECEIVE_CAPABILITIES, &refs)).to_string();
+        assert!(body.contains("report-status"), "got: {body}");
+        assert!(!body.contains("atomic"), "got: {body}");
+    }
+
     /// `[FACT]` An empty repository still gets one line ✓ — a zero id
     /// with the name `capabilities^{}` ✓.
     #[test]
@@ -299,6 +386,54 @@ mod tests {
         );
     }
 
+    /// `[FACT]` The advertisement says **which branch `HEAD` names** ✓
+    /// ⇒ via the `symref=HEAD:<target>` capability ✓ ⇒ and a client
+    /// picks its **initial branch** from it ✓ ⇒ so dropping it would
+    /// make the client guess ✓ ⇒ and guess **wrong** when several refs
+    /// point at the same object ✓.
+    #[test]
+    fn the_advertisement_says_which_branch_head_names() {
+        let dir = unique_temp("symref");
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        assert!(std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&repo)
+            .status()
+            .unwrap()
+            .success());
+        std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+        assert!(std::process::Command::new("git")
+            .args(["add", "-A"])
+            .current_dir(&repo)
+            .status()
+            .unwrap()
+            .success());
+        assert!(std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=Ulysses",
+                "-c",
+                "user.email=ulysses@example.invalid",
+                "commit",
+                "-q",
+                "-m",
+                "one",
+            ])
+            .current_dir(&repo)
+            .status()
+            .unwrap()
+            .success());
+
+        let refs = Refs::open(&repo.join(".git"));
+        let bytes = advertise_repo("git-upload-pack", &refs).unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        let head = refs.head().unwrap().unwrap();
+        assert!(
+            text.contains(&format!("symref=HEAD:{}", head.0)),
+            "the advertisement must say which branch HEAD names: {text}"
+        );
+    }
     /// `[FACT]` **Real Git is the oracle** ✓ — the advertisement git
     /// writes for a real repository ✓ and the one this module writes ✓
     /// must carry **the same refs** ✓.

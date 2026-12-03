@@ -137,6 +137,44 @@ if (-not (Test-Path $bin)) {
     Fail "binary not found at $bin"
 }
 
+# `[FACT]` When the caller says **do not build** ✓ ⇒ this script is
+# about to test a binary it did **not** make ✓ ⇒ ⇒ so it has to know
+# **which** binary that is ✓ ⇒ ⇒ and whether it is **this** source ✓.
+#
+# `[INFERENCE]` Without this check ✓ ⇒ a stale binary is tested ✓ ⇒ ⇒
+# the gate goes **red for the wrong reason** ✓ ⇒ ⇒ or, worse, **green
+# for the wrong reason** ✓ ⇒ ⇒ ⇒ and both look exactly like a real
+# result ✓ ⇒ ⇒ ⇒ so it is refused **loudly** here ✓.
+#
+# `[FACT]` Measured 2026-12-03 ✓ ⇒ the ST tier sets `CARGO_TARGET_DIR`
+# to the per-worktree `target-regression/` ✓ ⇒ ⇒ and that directory
+# holds whatever the **last** build put there ✓ ⇒ ⇒ ⇒ so a run with
+# `-SkipBuild` after a rebuild elsewhere tests the **older** build ✓ ⇒
+# ⇒ and the symptom is a push that fails in a way the current source
+# cannot produce ✓ ⇒ ⇒ ⇒ which is how this was found ✓.
+#
+# `[FACT]` The rule is the one `Resolve-Binary` already applies for the
+# IT tier ✓ ⇒ newer than the newest file under `src/` ✓ ⇒ plus the two
+# manifests ✓ ⇒ ⇒ and it is applied **only** under `-SkipBuild` ✓ ⇒
+# because otherwise the build above has just made it ✓ ⇒ ⇒ and a
+# no-op rebuild must not be mistaken for a stale binary ✓.
+if ($SkipBuild) {
+    $srcDir = Join-Path $RepoRoot 'src'
+    $newest = @()
+    if (Test-Path $srcDir) {
+        $newest = @(Get-ChildItem -Path $srcDir -Recurse -File -Include '*.rs' -ErrorAction SilentlyContinue)
+    }
+    foreach ($manifest in @('Cargo.toml', 'Cargo.lock')) {
+        $p = Join-Path $RepoRoot $manifest
+        if (Test-Path $p) { $newest += (Get-Item $p) }
+    }
+    $newestSrcTime = ($newest | Measure-Object -Property LastWriteTime -Maximum).Maximum
+    $binTime = (Get-Item $bin).LastWriteTime
+    if ($newestSrcTime -and ($binTime -lt $newestSrcTime)) {
+        Fail ("the binary at {0} is older than the newest source file ({1:o}) - it is a stale build - rebuild it, or drop -SkipBuild" -f $bin, $newestSrcTime)
+    }
+}
+
 # 2. Reset repos dir under a dedicated scratch ----------------------------
 $reposDir = Join-Path $TmpRoot 'repos'
 New-Item -ItemType Directory -Path $reposDir -Force | Out-Null
@@ -216,6 +254,16 @@ $uploadPackMode = if ($plain -match 'the fetch path mode="?ours"?') {
     'unknown'
 }
 Write-Status "upload-pack mode: $uploadPackMode"
+
+# The **push** path ✓ ⇒ the same way ✓ ⇒ the server's own statement ✓.
+$receivePackMode = if ($plain -match 'the push path mode="?ours"?') {
+    'ours'
+} elseif ($plain -match 'the push path mode="?git"?') {
+    'git'
+} else {
+    'unknown'
+}
+Write-Status "receive-pack mode: $receivePackMode"
 
 # 6. First clone --------------------------------------------------------
 $cloneDir = Join-Path $TmpRoot 'clone1'
