@@ -25,6 +25,9 @@
 //!   `packed-refs` ✓.
 //! - [`pack`] — the **packfiles** ✓: reading them ✓, writing them ✓,
 //!   and the index that says where each object is ✓.
+//! - [`index`] — the **index** ✓: the file Git calls `.git/index` ✓, the
+//!   entries it holds ✓, and the stat data that says which of them are
+//!   still current ✓.
 //! - [`protocol`] — the **wire protocol** ✓: the pkt-lines ✓, the
 //!   reference advertisement ✓, and the services' capabilities ✓.
 //! - [`reachable`] — **which objects a client needs** ✓: the walk from
@@ -39,7 +42,12 @@
 //! `[INFERENCE]` The wire protocol is **half** done ✓ — the reference
 //! advertisement is this repository's own ✓ ⇒ but the **data** still
 //! travels through git's binary ✓ ⇒ the next slice replaces that too ✓.
+//!
+//! `[INFERENCE]` The **index** is **read** here ✓ ⇒ the **writing** of it
+//! ✓ and the **working tree** ✓ — what `git status` compares the index
+//! against ✓ — are not ✓ ⇒ ⇒ ⇒ ⇒ they are the next slices of that lane ✓.
 
+pub mod index;
 pub mod object;
 pub mod odb;
 pub mod pack;
