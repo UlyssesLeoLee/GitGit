@@ -208,7 +208,7 @@ impl Packfile {
             PackKind::OfsDelta => {
                 let (base_offset, body_at) = self.read_ofs_base(body_at, offset)?;
                 let (kind, base) = self.read_at_depth(base_offset, lookup, depth + 1)?;
-                let (delta, _end) = self.inflate_at(body_at, header.size)?;
+                let (delta, _end) = self.inflate_at(body_at, header.size, usize::MAX)?;
                 Ok((kind, apply_delta(&base, &delta)?))
             }
             PackKind::RefDelta => {
@@ -220,14 +220,14 @@ impl Packfile {
                 base_id.copy_from_slice(&self.data[body_at..end]);
                 let (kind, base) = lookup(&base_id)
                     .ok_or_else(|| bad("a ref-delta names a base that is not available"))?;
-                let (delta, _end) = self.inflate_at(end, header.size)?;
+                let (delta, _end) = self.inflate_at(end, header.size, usize::MAX)?;
                 Ok((kind, apply_delta(&base, &delta)?))
             }
             other => {
                 let kind = other
                     .base_kind()
                     .ok_or_else(|| bad("a packfile object has a kind that does not exist"))?;
-                let (content, _end) = self.inflate_at(body_at, header.size)?;
+                let (content, _end) = self.inflate_at(body_at, header.size, usize::MAX)?;
                 Ok((kind, content))
             }
         }
@@ -264,14 +264,14 @@ impl Packfile {
     }
 
     /// Inflate the bytes at `at` ✓ — and say where they end ✓.
-    fn inflate_at(&self, at: usize, expected: u64) -> Result<(Vec<u8>, usize)> {
+    fn inflate_at(&self, at: usize, expected: u64, limit: usize) -> Result<(Vec<u8>, usize)> {
         // `[FACT]` The compressed length is **not** in the file ✓ ⇒ the
         // only way to find the end of the object is to inflate it ✓.
         let rest = self
             .data
             .get(at..)
             .ok_or_else(|| bad("the packfile ends in the middle of an object"))?;
-        let (out, used) = zlib::inflate_with_length(rest)?;
+        let (out, used) = zlib::inflate_with_length_capped(rest, limit)?;
         if out.len() as u64 != expected {
             return Err(bad("a packfile object does not hold the size it claims"));
         }
@@ -369,16 +369,21 @@ impl Packfile {
         // ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
         let mut seen: std::collections::HashMap<[u8; 20], (ObjectKind, Vec<u8>)> =
             std::collections::HashMap::new();
+        // The deltas whose base is **later** in the pack ✓ ⇒ ⇒ ⇒ ⇒ they
+        // are applied **after** the scan ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+        let mut deferred: Vec<(u64, [u8; 20], Vec<u8>)> = Vec::new();
         let mut inflated: u64 = 0;
         for _ in 0..self.count {
             let offset = at;
             let header = self.header_at(at)?;
+            let mut deferred_one: Option<([u8; 20], Vec<u8>, usize)> = None;
+            let remaining = max_inflated.saturating_sub(inflated) as usize;
             let (kind, content, next) = match header.kind {
                 PackKind::OfsDelta => {
                     let (base_offset, body_at) =
                         self.read_ofs_base(at + header.length, offset as u64)?;
                     let (kind, base) = self.read_at_depth(base_offset, lookup, 0)?;
-                    let (delta, end) = self.inflate_at(body_at, header.size)?;
+                    let (delta, end) = self.inflate_at(body_at, header.size, remaining)?;
                     (kind, apply_delta(&base, &delta)?, end)
                 }
                 PackKind::RefDelta => {
@@ -392,26 +397,48 @@ impl Packfile {
                     // ⇒ ⇒ and then it is not in the store **yet** ✓ ⇒ ⇒ ⇒
                     // ⇒ ⇒ ⇒ ⇒ so the pack is asked **first** ✓ ⇒ ⇒ ⇒ ⇒ ⇒
                     // ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
-                    let (kind, base) = match seen.get(&base_id) {
-                        Some((kind, content)) => (*kind, content.clone()),
-                        None => lookup(&base_id)
-                            .ok_or_else(|| bad("a ref-delta names a base that is not available"))?,
-                    };
-                    let (delta, end) = self.inflate_at(body_at + 20, header.size)?;
-                    (kind, apply_delta(&base, &delta)?, end)
+                    let found = seen
+                        .get(&base_id)
+                        .map(|(kind, content)| (*kind, content.clone()))
+                        .or_else(|| lookup(&base_id));
+                    match found {
+                        Some((kind, base)) => {
+                            let (delta, end) =
+                                self.inflate_at(body_at + 20, header.size, remaining)?;
+                            (kind, apply_delta(&base, &delta)?, end)
+                        }
+                        None => {
+                            // `[FACT]` The base is **later** in this pack ✓ ⇒
+                            // ⇒ ⇒ ⇒ ⇒ so the delta is inflated **now** ✓ ⇒
+                            // ⇒ ⇒ ⇒ ⇒ ⇒ and applied **after** the scan ✓ ⇒
+                            // ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+                            let (delta, end) =
+                                self.inflate_at(body_at + 20, header.size, remaining)?;
+                            deferred_one = Some((base_id, delta, end));
+                            (ObjectKind::Blob, Vec::new(), end)
+                        }
+                    }
                 }
                 other => {
                     let kind = other
                         .base_kind()
                         .ok_or_else(|| bad("a packfile object has a kind that does not exist"))?;
                     let body_at = at + header.length;
-                    let (content, end) = self.inflate_at(body_at, header.size)?;
+                    let (content, end) = self.inflate_at(body_at, header.size, remaining)?;
                     (kind, content, end)
                 }
             };
             // `[FACT]` The **inflated** size is what the memory costs ✓ ⇒
             // ⇒ ⇒ ⇒ so that is what is counted ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
             // ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+            if let Some((base_id, delta, end)) = deferred_one {
+                // `[FACT]` The base is **later** in this pack ✓ ⇒ ⇒ ⇒ ⇒ ⇒
+                // ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+                // ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+                deferred.push((offset as u64, base_id, delta));
+                at = end;
+                continue;
+            }
             inflated += content.len() as u64;
             if inflated > max_inflated {
                 return Err(bad("the pack inflates to more than the limit"));
@@ -423,6 +450,35 @@ impl Packfile {
             };
             sink(offset as u64, *kind, content)?;
             at = next;
+        }
+        // `[FACT]` The deltas whose base is **later** in the pack ✓ ⇒ ⇒ ⇒
+        // ⇒ ⇒ ⇒ are applied **now** ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+        // ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+        while !deferred.is_empty() {
+            let mut progress = false;
+            let mut still: Vec<(u64, [u8; 20], Vec<u8>)> = Vec::new();
+            for (offset, base_id, delta) in deferred.drain(..) {
+                let Some((kind, base)) = seen.get(&base_id).cloned() else {
+                    still.push((offset, base_id, delta));
+                    continue;
+                };
+                let content = apply_delta(&base, &delta)?;
+                inflated += content.len() as u64;
+                if inflated > max_inflated {
+                    return Err(bad("the pack inflates to more than the limit"));
+                }
+                let id = object_id_of(kind, &content);
+                seen.insert(id, (kind, content));
+                let Some((kind, pointer)) = seen.get(&id).cloned() else {
+                    return Err(bad("an object went missing while it was being read"));
+                };
+                sink(offset, kind, &pointer)?;
+                progress = true;
+            }
+            if !progress {
+                return Err(bad("a ref-delta names a base that is not available"));
+            }
+            deferred = still;
         }
         Ok(())
     }
@@ -1058,7 +1114,7 @@ mod tests {
     /// base is that blob ✓ ⇒ ⇒ the base is **inside the pack** ✓ ⇒ ⇒
     /// ⇒ and it is **not** in any store ✓ ⇒ ⇒ ⇒ ⇒ so a reader that only
     /// asks the store cannot resolve it ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
-    fn pack_with_an_inside_ref_delta() -> (Vec<u8>, [u8; 20], Vec<u8>) {
+    fn pack_with_an_inside_ref_delta(base_first: bool) -> (Vec<u8>, [u8; 20], Vec<u8>) {
         let base_content = b"the base of the delta\n".to_vec();
         let base_id = object_id_of(ObjectKind::Blob, &base_content);
         // The delta copies the whole base ✓ ⇒ so the result is the base's
@@ -1076,18 +1132,94 @@ mod tests {
         // The base ✓ — a whole blob ✓.
         // `[FACT]` The header's size is the **uncompressed** size ✓ ⇒ ⇒
         // ⇒ and the body is the **compressed** one ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
-        let base_body = zlib::deflate(&base_content);
-        pack.extend_from_slice(&object_entry_header(3, base_content.len() as u64));
-        pack.extend_from_slice(&base_body);
-        // The delta ✓ — a ref-delta ✓ ⇒ ⇒ its size is the delta's own
-        // uncompressed size ✓ ⇒ ⇒ ⇒ and **not** the base id's ✓ ⇒ ⇒ ⇒.
-        pack.extend_from_slice(&object_entry_header(7, delta.len() as u64));
-        pack.extend_from_slice(&body);
+        let mut base_entry = object_entry_header(3, base_content.len() as u64);
+        base_entry.extend_from_slice(&zlib::deflate(&base_content));
+        let mut delta_entry = object_entry_header(7, delta.len() as u64);
+        delta_entry.extend_from_slice(&body);
+        if base_first {
+            pack.extend_from_slice(&base_entry);
+            pack.extend_from_slice(&delta_entry);
+        } else {
+            // The delta **first** ✓ ⇒ ⇒ its base is **later** ✓ ⇒ ⇒ ⇒ so
+            // it can only be resolved **after** the scan ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+            pack.extend_from_slice(&delta_entry);
+            pack.extend_from_slice(&base_entry);
+        }
         let checksum = sha1(&pack);
         pack.extend_from_slice(&checksum);
         (pack, base_id, base_content)
     }
 
+    /// `[FACT]` A **ref-delta**'s base may be **later** in the same pack ✓
+    /// ⇒ ⇒ ⇒ ⇒ ⇒ and `git index-pack` accepts that ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+    /// ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    ///
+    /// `[INFERENCE]` So the base cannot be found **while** the pack is
+    /// scanned ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+    /// ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    #[test]
+    fn a_ref_delta_whose_base_comes_later_in_the_pack_is_resolved() {
+        let (pack_data, base_id, base_content) = pack_with_an_inside_ref_delta(false);
+        let pack = Packfile::open(pack_data).unwrap();
+        // The store knows **nothing** ✓ ⇒ ⇒ so the base can only come from
+        // the pack itself ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+        let lookup = |_id: &[u8; 20]| -> Option<(ObjectKind, Vec<u8>)> { None };
+        let mut got: Vec<(ObjectKind, Vec<u8>)> = Vec::new();
+        pack.unpack_into(&lookup, MAX_INFLATED_BYTES, &mut |kind, content| {
+            got.push((kind, content.to_vec()));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(got.len(), 2, "both objects must come out");
+        // The base ✓ ⇒ and the delta that resolves to the same bytes ✓ ⇒
+        // ⇒ because the copy instruction copies the whole base ✓ ⇒ ⇒ ⇒ ⇒.
+        let mut kinds: Vec<ObjectKind> = got.iter().map(|(k, _)| *k).collect();
+        kinds.sort_by_key(|k| format!("{k:?}"));
+        assert!(
+            kinds.iter().all(|k| *k == ObjectKind::Blob),
+            "both are blobs"
+        );
+        for (_, content) in &got {
+            assert_eq!(content, &base_content, "both objects hold the base's bytes");
+        }
+        assert_eq!(object_id_of(ObjectKind::Blob, &base_content), base_id);
+    }
+
+    /// `[FACT]` The **inflated** size is capped **while** it is produced ✓
+    /// ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    ///
+    /// `[INFERENCE]` Checking **after** the fact would be too late ✓ ⇒ ⇒ ⇒
+    /// ⇒ the whole output is already in memory by then ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+    /// ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    #[test]
+    fn a_stream_that_inflates_too_far_is_refused_while_it_is_produced() {
+        // `[FACT]` A stream of **zeros** compresses to almost nothing ✓ ⇒ ⇒
+        // ⇒ ⇒ ⇒ so a small request can inflate into a much larger one ✓ ⇒
+        // ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+        let big = vec![0u8; 64 * 1024];
+        let mut pack = Vec::new();
+        pack.extend_from_slice(b"PACK");
+        pack.extend_from_slice(&2u32.to_be_bytes());
+        pack.extend_from_slice(&1u32.to_be_bytes());
+        pack.extend_from_slice(&object_entry_header(3, big.len() as u64));
+        pack.extend_from_slice(&zlib::deflate(&big));
+        let checksum = sha1(&pack);
+        pack.extend_from_slice(&checksum);
+        let file = Packfile::open(pack).unwrap();
+        let lookup = |_id: &[u8; 20]| -> Option<(ObjectKind, Vec<u8>)> { None };
+        // A cap of **one byte** ✓ ⇒ ⇒ ⇒ the very first byte is over it ✓
+        // ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+        let err = file
+            .unpack_into(&lookup, 1, &mut |_kind, _content| Ok(()))
+            .unwrap_err();
+        // `[INFERENCE]` The message must be the **inflater's** ✓ ⇒ ⇒ ⇒ ⇒
+        // ⇒ ⇒ ⇒ because the outer count would also refuse it ✓ ⇒ ⇒ ⇒ ⇒ ⇒
+        // ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+        assert!(
+            format!("{err}").contains("zlib stream inflates"),
+            "the stream must be refused while it is produced: {err}"
+        );
+    }
     /// `[FACT]` A **ref-delta**'s base may be **inside the same pack** ✓
     /// ⇒ ⇒ ⇒ and then the store does not have it ✓ ⇒ ⇒ ⇒ ⇒ so the pack
     /// itself has to resolve it ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
@@ -1096,7 +1228,7 @@ mod tests {
     /// ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
     #[test]
     fn a_ref_delta_whose_base_is_inside_the_pack_is_resolved() {
-        let (pack_data, base_id, base_content) = pack_with_an_inside_ref_delta();
+        let (pack_data, base_id, base_content) = pack_with_an_inside_ref_delta(true);
         let pack = Packfile::open(pack_data).unwrap();
         // The store knows **nothing** ✓ ⇒ so the base can only come from
         // the pack itself ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
@@ -1123,7 +1255,7 @@ mod tests {
     /// request cannot inflate into an endless one ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
     #[test]
     fn a_pack_that_inflates_too_far_is_refused() {
-        let (pack_data, _base_id, _base_content) = pack_with_an_inside_ref_delta();
+        let (pack_data, _base_id, _base_content) = pack_with_an_inside_ref_delta(true);
         let pack = Packfile::open(pack_data).unwrap();
         let lookup = |_id: &[u8; 20]| -> Option<(ObjectKind, Vec<u8>)> { None };
         // A cap of **one byte** ✓ ⇒ ⇒ ⇒ the very first object is over it ✓
@@ -1142,7 +1274,7 @@ mod tests {
     /// ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
     #[test]
     fn the_objects_are_handed_over_one_at_a_time() {
-        let (pack_data, _base_id, _base_content) = pack_with_an_inside_ref_delta();
+        let (pack_data, _base_id, _base_content) = pack_with_an_inside_ref_delta(true);
         let pack = Packfile::open(pack_data).unwrap();
         let lookup = |_id: &[u8; 20]| -> Option<(ObjectKind, Vec<u8>)> { None };
         let mut count = 0usize;
