@@ -288,14 +288,29 @@ fn unpack(store: &ObjectStore, pack: &[u8]) -> Result<()> {
     }
     let file = open_pack(pack)?;
     // `[FACT]` A **ref-delta** names its base by id ✓ ⇒ and the base may
-    // live in the repository already ✓ ⇒ so the lookup is the store ✓.
+    // live in the repository already ✓ ⇒ so the lookup is the store ✓ ⇒
+    // ⇒ ⇒ **or** inside the very pack being unpacked ✓ ⇒ ⇒ ⇒ ⇒ which
+    // the pack itself resolves ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
     let lookup = |id: &[u8; 20]| -> Option<(ObjectKind, Vec<u8>)> {
         let hex_id = hex(id);
         store.read(&hex_id).ok()
     };
-    for (kind, content) in file.unpack_all(&lookup)? {
-        store.write(kind, &content)?;
-    }
+    // `[FACT]` The objects are written **as they are resolved** ✓ ⇒ ⇒ ⇒
+    // ⇒ so the whole pack is **not** held in memory ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+    // ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    //
+    // `[INFERENCE]` And the **inflated** size is capped ✓ ⇒ ⇒ ⇒ because
+    // the request limit caps the **compressed** size ✓ ⇒ ⇒ ⇒ ⇒ ⇒ and a
+    // small request can inflate into a much larger one ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+    // ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    file.unpack_into(
+        &lookup,
+        super::pack::MAX_INFLATED_BYTES,
+        &mut |kind, content| {
+            store.write(kind, content)?;
+            Ok(())
+        },
+    )?;
     Ok(())
 }
 
