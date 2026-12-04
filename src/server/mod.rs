@@ -8,4 +8,4 @@ pub mod subprocess;
 pub mod vault;
 pub mod vault_versioned;
 
-pub use http::{build_router, AppState, UploadPackMode, UPLOAD_PACK_ENV};
+pub use http::{build_router, AppState, ProtocolMode, RECEIVE_PACK_ENV, UPLOAD_PACK_ENV};

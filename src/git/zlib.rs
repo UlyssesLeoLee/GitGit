@@ -93,6 +93,21 @@ pub fn inflate(data: &[u8]) -> Result<Vec<u8>> {
 /// only way to find the end of one is to read its stream ✓ ⇒ the length
 /// is part of reading it ✓.
 pub fn inflate_with_length(data: &[u8]) -> Result<(Vec<u8>, usize)> {
+    inflate_with_length_capped(data, usize::MAX)
+}
+
+/// Decompress a zlib stream ✓ and say how many bytes it took ✓ — with a
+/// **limit** on how much it may produce ✓.
+///
+/// `[FACT]` The limit is checked **while** the stream is decoded ✓ ⇒ ⇒
+/// ⇒ ⇒ so a stream that would produce a huge amount is **refused before
+/// it produces it** ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+/// ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+///
+/// `[INFERENCE]` Checking **after** the fact would be too late ✓ ⇒ ⇒ ⇒
+/// ⇒ the whole output is already in memory by then ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+/// ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+pub fn inflate_with_length_capped(data: &[u8], limit: usize) -> Result<(Vec<u8>, usize)> {
     if data.len() < 6 {
         return Err(bad("the zlib stream is too short to hold a header"));
     }
@@ -107,7 +122,7 @@ pub fn inflate_with_length(data: &[u8]) -> Result<(Vec<u8>, usize)> {
     if flg & 0x20 != 0 {
         return Err(bad("the zlib stream carries a preset dictionary"));
     }
-    let (out, used) = inflate_deflate(&data[2..])?;
+    let (out, used) = inflate_deflate(&data[2..], limit)?;
     // `[FACT]` The checksum sits **right after** the deflate stream ✓ -
     // not at the end of whatever the caller handed over ✓ (in a packfile
     // that is the end of the whole pack ✓, which is not this stream's
@@ -272,7 +287,7 @@ const DISTANCE_EXTRA: [u8; 30] = [
 ];
 
 /// Decompress a **deflate** stream ✓ (the part inside the zlib wrapper ✓).
-fn inflate_deflate(data: &[u8]) -> Result<(Vec<u8>, usize)> {
+fn inflate_deflate(data: &[u8], limit: usize) -> Result<(Vec<u8>, usize)> {
     let mut bits = Bits::new(data);
     let mut out: Vec<u8> = Vec::new();
     loop {
@@ -288,14 +303,17 @@ fn inflate_deflate(data: &[u8]) -> Result<(Vec<u8>, usize)> {
                     return Err(bad("a stored block's length and its complement disagree"));
                 }
                 out.extend_from_slice(bits.bytes(length as usize)?);
+                if out.len() > limit {
+                    return Err(bad("the zlib stream inflates to more than the limit"));
+                }
             }
             1 => {
                 let (lengths, distances) = fixed_tables();
-                inflate_block(&mut bits, &lengths, &distances, &mut out)?;
+                inflate_block(&mut bits, &lengths, &distances, &mut out, limit)?;
             }
             2 => {
                 let (lengths, distances) = dynamic_tables(&mut bits)?;
-                inflate_block(&mut bits, &lengths, &distances, &mut out)?;
+                inflate_block(&mut bits, &lengths, &distances, &mut out, limit)?;
             }
             _ => {
                 return Err(bad(
@@ -320,7 +338,7 @@ pub fn inflated_length(data: &[u8]) -> Result<usize> {
     if data.len() < 6 {
         return Err(bad("the zlib stream is too short to hold a header"));
     }
-    let (_, used) = inflate_deflate(&data[2..data.len() - 4])?;
+    let (_, used) = inflate_deflate(&data[2..data.len() - 4], usize::MAX)?;
     Ok(2 + used + 4)
 }
 
@@ -398,11 +416,17 @@ fn inflate_block(
     lengths: &Huffman,
     distances: &Huffman,
     out: &mut Vec<u8>,
+    limit: usize,
 ) -> Result<()> {
     loop {
         let symbol = lengths.decode(bits)?;
         match symbol {
-            0..=255 => out.push(symbol as u8),
+            0..=255 => {
+                out.push(symbol as u8);
+                if out.len() > limit {
+                    return Err(bad("the zlib stream inflates to more than the limit"));
+                }
+            }
             256 => return Ok(()),
             257..=285 => {
                 let at = symbol as usize - 257;
@@ -423,6 +447,9 @@ fn inflate_block(
                 for offset in 0..length {
                     let byte = out[from + offset];
                     out.push(byte);
+                }
+                if out.len() > limit {
+                    return Err(bad("the zlib stream inflates to more than the limit"));
                 }
             }
             _ => return Err(bad("a deflate block names a symbol that does not exist")),
