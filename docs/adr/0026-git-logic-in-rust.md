@@ -63,7 +63,7 @@
 | **G2** 引用层 ✓ | **已合** ✓（PR #136 ✓） |
 | **G3** 打包层 ✓ | **已合** ✓（PR #138 ✓） |
 | **G4** 线上协议 ✓ | **引用通告已合** ✓（PR #140 ✓）⇒ **upload-pack 在 PR #141** ✓ ⇒ **receive-pack 在 PR #144** ✓ ⇒ **协议 v2 还没** ✓ |
-| **G5** 索引与工作树 ✓ | **读 `.git/index` 在本 PR** ✓ ⇒ **status/diff 还没** ✓ |
+| **G5** 索引与工作树 ✓ | **读 `.git/index` 已合** ✓（PR #148 ✓）⇒ **写在本 PR** ✓ ⇒ **status/diff 还没** ✓ |
 | **G6** 上层操作 ✓ | 未开工 ✓ |
 
 `[FACT]` G4 的**读**路径 ✓ 与**写**路径 ✓ **都有**我们自己的实现 ✓ ⇒ 引用通告 ✓
@@ -114,12 +114,17 @@ upload-pack ✓ receive-pack ✓ ⇒ 真 git 的 clone ✓ / fetch ✓ / push �
 2. **G4**：`git clone git://…` 与 `git push` 对着我们的服务器成功 ✓ ⇒ 此时（开关打开时 ✓）`git upload-pack` **不再被调用** ✓ ⇒ `git receive-pack` **也不** ✓。
 3. **G6**：`grep` 全仓**不再有**运行时的 `git` 调用 ✓（测试里的对照物不算 ✓）。
 4. **G5（第一片）**：真 git 写的 index 被**逐条**读对 ✓ —— 路径 ✓ 模式 ✓ 对象 id ✓ **时间** ✓ **大小** ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+5. **G5（第二片）**：**我们写出的** index 被真 git 读对 ✓ —— `git ls-files --stage` 与 `git status --porcelain` 在写之前与写之后**一字不差** ✓ ⇒ `git write-tree` 照常 ✓ ⇒ 且 git 自己把 `TREE` 补回来 ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+   - 三种形状**拒绝写** ✓ ⇒ ⇒ ⇒ 因为真 git 在这些字节上**答错** ✓ ⇒ ⇒ ⇒ 名字里含 **NUL**（真 git 只报 NUL **之前**的那一段 ✓ ⇒ `one\0.txt` 读成 `one` ✓）⇒ **空名字**（真 git 读成 `./` ✓）⇒ **stage 大于三**（两位放不下 ✓ ⇒ 会误置扩展位 ✓ ⇒ 真 git 报 `unknown index entry format` ✓）⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+   - 九个 **stat** 字段**逐个**对过 `git ls-files --debug` ✓ ⇒ ⇒ ⇒ 写进去的数与真 git 报出来的数**一字不差** ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+   - **版本 3** 的索引也写得出 ✓ ⇒ ⇒ ⇒ 版本字节 ✓ 我们自己读回 ✓ 与真 git 读它 ✓ 都被对过 ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+   - 条目按 **git 自己的顺序**写 ✓ ⇒ ⇒ ⇒ 路径字节 → stage ✓ ⇒ ⇒ ⇒ 乱序输入会被排好 ✓ ⇒ ⇒ ⇒ 依据：乱序索引会让 `git write-tree` 造出 `git fsck` 判为 `treeNotSorted` 的树 ✓ ⇒ 且改动文件后 `git add` 会留下**重复**条目 ✓ ⇒ ⇒ ⇒（名称序的对照跑：两者都干净 ✓）⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
 
 ## 6. 未验证
 
 - `[UNVERIFIED-FACT]` **逐车道的一致性还在进行中** ✓ —— G1 ✓ G2 ✓ G3 ✓ 各有**真 git 当对照物**的
   测试 ✓ ⇒ G4 的**引用通告** ✓ 与 **upload-pack** ✓ 与 **receive-pack** ✓ 也有 ✓ ⇒ **还没做**
-  的是 **协议 v2** ✓ ⇒ **G5** ✓ ⇒ **G6** ✓。
+  的是 **协议 v2** ✓ ⇒ **G5 的 status / diff** ✓ ⇒ **G6** ✓。
 - `[UNVERIFIED-FACT]` **upload-pack 的包是整个放进内存的** ✓ ⇒ 而旧路是**流式**的 ✓ ⇒ 一个很大的
   仓库 ⇒ 内存跟着仓库长 ✓ ⇒ 这是**已知的上限** ✓ ⇒ 下一步要流式 ✓。
 - `[UNVERIFIED-FACT]` **推送那半的包也是整个读进内存的** ✓ ⇒ 上限 64 MiB ✓ ⇒ 而旧路是
@@ -140,9 +145,13 @@ upload-pack ✓ receive-pack ✓ ⇒ 真 git 的 clone ✓ / fetch ✓ / push �
 - `[UNVERIFIED-FACT]` **协商的多轮**只验了两轮 ✓ ⇒ 再多轮没验 ✓。
 - `[UNVERIFIED-FACT]` **thin pack** 没做 ✓ ⇒ 不写 delta ⇒ 不能 thin ✓ ⇒ 包里是**全部**对象 ✓。
 - `[UNVERIFIED-FACT]` **浅克隆**（shallow ✓）没做 ✓ ⇒ 客户端的 `deepen` ✓ 没处理 ✓。
-- `[UNVERIFIED-FACT]` **G5 只做了读** ✓ ⇒ ⇒ ⇒ ⇒ 索引的**写**还没 ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
-- `[UNVERIFIED-FACT]` **版本 4 不读** ✓ ⇒ ⇒ ⇒ ⇒ 它把路径**前缀压缩**了 ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
-- `[UNVERIFIED-FACT]` **status / diff 还没** ✓ ⇒ ⇒ ⇒ ⇒ 这一片只**读** ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+- `[FACT]` **G5 的读与写都做了** ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+- `[UNVERIFIED-FACT]` **写的实测边界**（git 2.41.0.windows.1 ✓）⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+  - **条目顺序** ✓ ⇒ ⇒ ⇒ 我们按 **git 自己的顺序**写（路径字节 → stage）✓ ⇒ ⇒ ⇒ 这不是风格问题 ✓ ⇒ ⇒ ⇒ 实测：乱序索引上 `git write-tree` 造出的树被 `git fsck` 判为 `treeNotSorted: not properly sorted`（`fsck` 同时报 `fatal: unordered stage entries in index` ✓）⇒ 且**改动文件后** `git add` 会把该路径**追加成第二条** ✓ ⇒ ⇒ ⇒ 名称序的对照跑两者都干净 ✓.
+  - **扩展不写** ✓ ⇒ ⇒ ⇒ 真 git 读得开 ✓ ⇒ `git write-tree` 正常 ✓ ⇒ 且它自己把 `TREE` 补回来 ✓ ⇒ ⇒ ⇒ 但 `REUC`（冲突解决的撤销信息）会**丢** ✓ ⇒ ⇒ ⇒ ⇒.
+  - **stat 全零** ✓ ⇒ ⇒ ⇒ 真 git 会**重新哈希**工作树文件 ✓ ⇒ ⇒ ⇒ 内容一致就报干净 ✓ ⇒ ⇒ ⇒ 只是慢 ✓ ⇒ ⇒ ⇒ ⇒.
+- `[UNVERIFIED-FACT]` **版本 4 既不读也不写** ✓ ⇒ ⇒ ⇒ 它把路径**前缀压缩**了 ✓ ⇒ ⇒ ⇒ 写入器同样拒绝写它 ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+- `[UNVERIFIED-FACT]` **status / diff 还没** ✓ ⇒ ⇒ ⇒ 这两片只做**索引本身**（读 ✓ 与写 ✓）⇒ ⇒ ⇒ 工作树的比较还没 ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
 - `[UNVERIFIED-FACT]` **路径必须是 UTF-8** ✓ ⇒ ⇒ ⇒ ⇒ 非 UTF-8 的路径**被拒** ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
 - `[UNVERIFIED-FACT]` **split index**（`link` ✓）与 **sparse index**（`sdir` ✓）**整个拒绝** ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ 内容**不解释** ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
 - `[PROPOSAL]` SHA-256 仓库（`extensions.objectFormat=sha256` ✓）**不在本 ADR 的范围内** ✓ ⇒ 先把 SHA-1 做对 ✓。
