@@ -5,7 +5,7 @@
 
 [package]
 name = "gitgit"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 # The minimum Rust this crate builds with is set by the LOCKED dependency
 # tree, not by this crate's own code.
