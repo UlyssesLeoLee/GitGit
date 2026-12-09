@@ -4,7 +4,7 @@
 # pre-2026 stable (Tauri 2.x is already GA) plus the in-tree `gitgit`
 # library target exposed by the parent crate (`D:/GitGit/Cargo.toml`).
 name = "gm-desktop"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 # The minimum Rust this crate builds with is set by the LOCKED dependency
 # tree, not by this crate's own code.
