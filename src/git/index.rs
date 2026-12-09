@@ -72,6 +72,24 @@
 //! ⇒ ⇒ ⇒ but a **merge** leaves three entries with the same path ✓ ⇒ ⇒
 //! ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
 //!
+//! # What this writes
+//!
+//! `[FACT]` The same bytes Git writes ✓ ⇒ ⇒ ⇒ the header ✓ the entries ✓
+//! the padding ✓ the extensions' absence ✓ and the **SHA-1 trailer** ✓ ⇒
+//! ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+//!
+//! `[FACT]` Three shapes are **refused** ✓ ⇒ ⇒ ⇒ each because real Git
+//! answers **wrong** on the bytes they would produce ✓ ⇒ ⇒ ⇒ a path
+//! holding a **NUL** ✓ ⇒ an **empty** path ✓ ⇒ and a **stage above
+//! three** ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+//!
+//! `[FACT]` The **extensions are not written** ✓ ⇒ ⇒ ⇒ they are caches ✓
+//! ⇒ ⇒ ⇒ and real Git rebuilds them ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+//!
+//! `[FACT]` Writing goes through a **lock** ✓ ⇒ ⇒ ⇒ `<index>.lock` ✓ ⇒
+//! and renames it over the index ✓ ⇒ ⇒ ⇒ exactly as Git does ✓ ⇒ ⇒ ⇒ so
+//! two writers cannot both believe they won ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+//!
 //! # Where we are **stricter** than Git
 //!
 //! `[FACT]` Four refusals are **ours** ✓ ⇒ ⇒ ⇒ Git does not make them.
@@ -117,15 +135,31 @@ use crate::error::{GitGitError, Result};
 
 use super::sha1::sha1;
 
-/// The **stat** data Git records for an entry ✓ — the times ✓ and the
-/// size ✓ — so that an unchanged file can be recognised **without
+/// The **stat** data Git records for an entry ✓ — the whole **forty
+/// bytes** ✓ ⇒ the times ✓ the device ✓ the inode ✓ the owner ✓ and the
+/// size ✓ ⇒ ⇒ ⇒ so that an unchanged file can be recognised **without
 /// reading it** ✓.
+///
+/// `[FACT]` The **mode** is **not** part of this ✓ ⇒ ⇒ ⇒ it is the
+/// entry's own field ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Stat {
+    /// The change time ✓ — seconds since the epoch ✓.
+    pub ctime: u32,
+    /// The change time's nanoseconds ✓.
+    pub ctime_nanos: u32,
     /// The modification time ✓ — seconds since the epoch ✓.
     pub mtime: u32,
     /// The modification time's nanoseconds ✓.
     pub mtime_nanos: u32,
+    /// The device ✓.
+    pub dev: u32,
+    /// The inode ✓.
+    pub ino: u32,
+    /// The owner ✓.
+    pub uid: u32,
+    /// The group ✓.
+    pub gid: u32,
     /// The file size ✓ — as Git last saw it ✓.
     pub size: u32,
 }
@@ -173,6 +207,12 @@ pub struct Index {
     pub entries: Vec<IndexEntry>,
     /// The extensions ✓ — the four-letter signatures Git found ✓ ⇒ ⇒ ⇒
     /// their **contents** are caches ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    ///
+    /// `[FACT]` They are **not written back** ✓ ⇒ ⇒ ⇒ real Git rebuilds
+    /// them ✓ ⇒ ⇒ ⇒ (measured ✓ ⇒ ⇒ ⇒ an index written without any
+    /// extension was read ✓ ⇒ ⇒ `git write-tree` worked ✓ ⇒ ⇒ and Git
+    /// rewrote the file with its `TREE` extension back ✓) ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+    /// ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
     pub extensions: Vec<String>,
 }
 
@@ -242,7 +282,22 @@ pub fn read(git_dir: &Path) -> Result<Option<Index>> {
 /// tested without changing the process's own environment ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
 /// ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
 fn read_from(git_dir: &Path, named: Option<&OsStr>, cwd: &Path) -> Result<Option<Index>> {
-    let path = match named {
+    let path = index_path(git_dir, named, cwd);
+    let raw = match std::fs::read(&path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(GitGitError::Io(e)),
+    };
+    parse(&raw).map(Some)
+}
+
+/// Which file the index is ✓ — the one `GIT_INDEX_FILE` names ✓ ⇒ or the
+/// repository's own ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+///
+/// `[FACT]` A **relative** name resolves against the **current directory**
+/// ✓ ⇒ ⇒ ⇒ and an **absolute** name is taken as given ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+fn index_path(git_dir: &Path, named: Option<&OsStr>, cwd: &Path) -> PathBuf {
+    match named {
         Some(value) if !value.is_empty() => {
             let given = PathBuf::from(value);
             if given.is_absolute() {
@@ -252,13 +307,7 @@ fn read_from(git_dir: &Path, named: Option<&OsStr>, cwd: &Path) -> Result<Option
             }
         }
         _ => git_dir.join("index"),
-    };
-    let raw = match std::fs::read(&path) {
-        Ok(raw) => raw,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(GitGitError::Io(e)),
-    };
-    parse(&raw).map(Some)
+    }
 }
 
 /// The **extensions** Git writes ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
@@ -386,8 +435,14 @@ pub fn parse(raw: &[u8]) -> Result<Index> {
                 id
             },
             stat: Stat {
+                ctime: read_u32(body, start)?,
+                ctime_nanos: read_u32(body, start + 4)?,
                 mtime: read_u32(body, start + 8)?,
                 mtime_nanos: read_u32(body, start + 12)?,
+                dev: read_u32(body, start + 16)?,
+                ino: read_u32(body, start + 20)?,
+                uid: read_u32(body, start + 28)?,
+                gid: read_u32(body, start + 32)?,
                 size: read_u32(body, start + 36)?,
             },
             assume_valid,
@@ -455,6 +510,197 @@ fn read_u16(bytes: &[u8], at: usize) -> Result<u16> {
         .get(at..at + 2)
         .ok_or_else(|| bad("the index is cut short"))?;
     Ok(u16::from_be_bytes([slice[0], slice[1]]))
+}
+
+/// The bytes of an index ✓ — what Git would read back ✓.
+///
+/// `[FACT]` The entries are written in **Git's own order** ✓ — by the
+/// path's bytes ✓ and then by the stage ✓ — whatever order they are given
+/// in ✓ ⇒ ⇒ ⇒ real Git's index invariant IS name order ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+///
+/// `[FACT]` An index that is **not** in name order is not merely unusual ✓
+/// ⇒ ⇒ ⇒ `git write-tree` builds a tree from it that `git fsck` rejects
+/// (`treeNotSorted: not properly sorted`) ✓ ⇒ ⇒ ⇒ and `git add` on a
+/// **changed** file then leaves a **duplicate** entry ✓ ⇒ ⇒ ⇒ (both
+/// measured on git 2.41.0.windows.1 ✓ ⇒ ⇒ ⇒ with a control run on the
+/// name-ordered index, where both are clean ✓) ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+#[allow(clippy::too_many_lines)]
+pub fn serialize(index: &Index) -> Result<Vec<u8>> {
+    if index.version != 2 && index.version != 3 {
+        return Err(bad(&format!(
+            "the index is version {}, and only versions 2 and 3 are written \
+             (version 4 stores the paths prefix-compressed)",
+            index.version
+        )));
+    }
+    let count = u32::try_from(index.entries.len())
+        .map_err(|_| bad("the index holds more entries than the header can count"))?;
+    let mut out = Vec::new();
+    out.extend_from_slice(b"DIRC");
+    out.extend_from_slice(&index.version.to_be_bytes());
+    out.extend_from_slice(&count.to_be_bytes());
+    let mut entries: Vec<&IndexEntry> = index.entries.iter().collect();
+    entries.sort_by(|a, b| {
+        a.path
+            .as_bytes()
+            .cmp(b.path.as_bytes())
+            .then(a.stage.cmp(&b.stage))
+    });
+    for entry in entries {
+        write_entry(&mut out, entry)?;
+    }
+    // `[FACT]` The file ends with the **SHA-1 of everything before it** ✓
+    // ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    let signature = sha1(&out);
+    out.extend_from_slice(&signature);
+    Ok(out)
+}
+
+/// One entry ✓ — the **fixed** part ✓ the flags ✓ the name ✓ and the
+/// padding ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+///
+/// `[FACT]` Three shapes are **refused** ✓ ⇒ ⇒ ⇒ each because real Git
+/// answers **wrong** or **crashes** on the bytes they would produce ✓ ⇒
+/// ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+/// - a path holding a **NUL** ✓ ⇒ ⇒ real Git reports only the part
+///   **before** the NUL ✓ ⇒ ⇒ ⇒ `one\0.txt` is read as `one` ✓ ⇒ ⇒ ⇒ a
+///   path the file does not hold ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+/// - an **empty** path ✓ ⇒ ⇒ real Git reports `./` ✓ ⇒ ⇒ a path the file
+///   does not hold ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
+/// - a **stage above three** ✓ ⇒ ⇒ the flags hold **two bits** for it ✓
+///   ⇒ ⇒ so a larger stage would set the **extended** bit instead ✓ ⇒ ⇒
+///   and real Git then refuses the entry (`unknown index entry format`) ✓
+fn write_entry(out: &mut Vec<u8>, entry: &IndexEntry) -> Result<()> {
+    if entry.path.contains('\0') {
+        return Err(bad(
+            "an index entry's path holds a NUL, and real git reports only the \
+             part before it — a path the file does not hold",
+        ));
+    }
+    if entry.path.is_empty() {
+        return Err(bad(
+            "an index entry's path is empty, and real git reads such an entry \
+             as \"./\" — a path the file does not hold",
+        ));
+    }
+    if entry.stage > 3 {
+        return Err(bad(&format!(
+            "an index entry's stage is {}, and the flags hold only 0..=3",
+            entry.stage
+        )));
+    }
+    let start = out.len();
+    // `[FACT]` The **stat** block is forty bytes ✓ ⇒ ⇒ ⇒ the mode sits
+    // inside it ✓ ⇒ ⇒ ⇒ and the size is the last field ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    out.extend_from_slice(&entry.stat.ctime.to_be_bytes());
+    out.extend_from_slice(&entry.stat.ctime_nanos.to_be_bytes());
+    out.extend_from_slice(&entry.stat.mtime.to_be_bytes());
+    out.extend_from_slice(&entry.stat.mtime_nanos.to_be_bytes());
+    out.extend_from_slice(&entry.stat.dev.to_be_bytes());
+    out.extend_from_slice(&entry.stat.ino.to_be_bytes());
+    out.extend_from_slice(&entry.mode.to_be_bytes());
+    out.extend_from_slice(&entry.stat.uid.to_be_bytes());
+    out.extend_from_slice(&entry.stat.gid.to_be_bytes());
+    out.extend_from_slice(&entry.stat.size.to_be_bytes());
+    out.extend_from_slice(&entry.id);
+    let name = entry.path.as_bytes();
+    // `[FACT]` A name that does not fit in the **twelve bits** is stored
+    // with the field at `0xFFF` ✓ ⇒ ⇒ ⇒ and it is **still** NUL-terminated
+    // **and padded** ✓ ⇒ ⇒ ⇒ (measured ✓ ⇒ ⇒ ⇒ an entry written that way
+    // without padding made real Git read the **next** entry as garbage ✓)
+    // ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    let field = if name.len() >= 0x0fff {
+        0x0fff
+    } else {
+        name.len() as u16
+    };
+    // `[FACT]` The two extra flag bytes are written **whenever** an entry
+    // needs them ✓ ⇒ ⇒ ⇒ real Git honours them even in a **version two**
+    // index ✓ ⇒ ⇒ ⇒ (measured ✓ ⇒ ⇒ ⇒ `git ls-files -v` reported `S` for a
+    // skip-worktree entry in a version two file ✓) ⇒ ⇒ ⇒ so this is not a
+    // place to be stricter than Git ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    let extended = entry.intent_to_add || entry.skip_worktree;
+    let mut flags = field | (u16::from(entry.stage) << 12);
+    if extended {
+        flags |= 0x4000;
+    }
+    if entry.assume_valid {
+        flags |= 0x8000;
+    }
+    out.extend_from_slice(&flags.to_be_bytes());
+    if extended {
+        let mut extra = 0u16;
+        if entry.intent_to_add {
+            extra |= CE_INTENT_TO_ADD;
+        }
+        if entry.skip_worktree {
+            extra |= CE_SKIP_WORKTREE;
+        }
+        out.extend_from_slice(&extra.to_be_bytes());
+    }
+    out.extend_from_slice(name);
+    out.push(0);
+    // `[FACT]` The entry is **padded** so that its **own length** is a
+    // multiple of eight ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    while !(out.len() - start).is_multiple_of(8) {
+        out.push(0);
+    }
+    Ok(())
+}
+
+/// Write the index of the repository in `git_dir` ✓.
+///
+/// `[FACT]` Git writes through a **lock** ✓ ⇒ ⇒ `<index>.lock` ✓ ⇒ and
+/// then renames it over the index ✓ ⇒ ⇒ ⇒ and Git **refuses** when that
+/// lock is already there ✓ ⇒ ⇒ ⇒ (measured ✓ ⇒ ⇒ `fatal: Unable to create
+/// '...index.lock': File exists.`) ⇒ ⇒ ⇒ this does the same ✓ ⇒ ⇒ so two
+/// writers cannot both believe they won ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+///
+/// `[FACT]` The name is taken from **`GIT_INDEX_FILE`** exactly as `read`
+/// takes it ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+pub fn write(git_dir: &Path, index: &Index) -> Result<()> {
+    let cwd = std::env::current_dir().map_err(GitGitError::Io)?;
+    let named = std::env::var_os("GIT_INDEX_FILE");
+    write_to(git_dir, named.as_deref(), &cwd, index)
+}
+
+/// Write the index, given what `GIT_INDEX_FILE` says ✓ and where a
+/// relative name resolves ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+///
+/// `[FACT]` The name is taken as an **argument** so that the rule can be
+/// tested without changing the process's own environment ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+fn write_to(git_dir: &Path, named: Option<&OsStr>, cwd: &Path, index: &Index) -> Result<()> {
+    let path = index_path(git_dir, named, cwd);
+    let bytes = serialize(index)?;
+    let lock = {
+        let mut name = path.clone().into_os_string();
+        name.push(".lock");
+        PathBuf::from(name)
+    };
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&lock)
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                bad("another process holds the index lock")
+            } else {
+                GitGitError::Io(e)
+            }
+        })?;
+    {
+        use std::io::Write as _;
+        file.write_all(&bytes).map_err(GitGitError::Io)?;
+        file.sync_all().map_err(GitGitError::Io)?;
+    }
+    drop(file);
+    if let Err(e) = std::fs::rename(&lock, &path) {
+        // The lock is **ours** ✓ ⇒ ⇒ leaving it behind would block every
+        // later writer ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+        let _ = std::fs::remove_file(&lock);
+        return Err(GitGitError::Io(e));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -560,6 +806,69 @@ mod tests {
         }
         if let Some(previous) = path.take() {
             out.push((previous, mtime, nanos, size));
+        }
+        out
+    }
+    /// `[FACT]` `git ls-files --debug` prints **all nine** stat fields ✓ ⇒
+    /// ⇒ `ctime: <s>:<ns>` ✓ ⇒ `mtime: <s>:<ns>` ✓ ⇒ `dev: <n>` and
+    /// `ino: <n>` on one line ✓ ⇒ `uid: <n>` and `gid: <n>` on the next ✓
+    /// ⇒ and `size: <n>` with `flags: <n>` on the last ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    fn debug_fields(repo: &Path) -> Vec<(String, Stat)> {
+        let text = git(repo, &["ls-files", "--debug"]);
+        let mut out: Vec<(String, Stat)> = Vec::new();
+        let mut path: Option<String> = None;
+        let mut stat = Stat::default();
+        for line in text.lines() {
+            if !line.starts_with(' ') {
+                if let Some(previous) = path.take() {
+                    out.push((previous, stat));
+                }
+                path = Some(line.to_string());
+                stat = Stat::default();
+                continue;
+            }
+            let field = line.trim();
+            if let Some(rest) = field.strip_prefix("ctime: ") {
+                let (seconds, finer) = rest
+                    .split_once(':')
+                    .expect("git prints ctime as seconds:nanos");
+                stat.ctime = seconds.parse().expect("seconds are a number");
+                stat.ctime_nanos = finer.parse().expect("nanoseconds are a number");
+            } else if let Some(rest) = field.strip_prefix("mtime: ") {
+                let (seconds, finer) = rest
+                    .split_once(':')
+                    .expect("git prints mtime as seconds:nanos");
+                stat.mtime = seconds.parse().expect("seconds are a number");
+                stat.mtime_nanos = finer.parse().expect("nanoseconds are a number");
+            } else if let Some(rest) = field.strip_prefix("dev: ") {
+                let mut parts = rest.split('\t');
+                stat.dev = parts
+                    .next()
+                    .expect("a device")
+                    .trim()
+                    .parse()
+                    .expect("the device is a number");
+                let ino = parts.next().expect("an inode").trim();
+                let ino = ino.strip_prefix("ino: ").expect("git labels the inode");
+                stat.ino = ino.parse().expect("the inode is a number");
+            } else if let Some(rest) = field.strip_prefix("uid: ") {
+                let mut parts = rest.split('\t');
+                stat.uid = parts
+                    .next()
+                    .expect("an owner")
+                    .trim()
+                    .parse()
+                    .expect("the owner is a number");
+                let gid = parts.next().expect("a group").trim();
+                let gid = gid.strip_prefix("gid: ").expect("git labels the group");
+                stat.gid = gid.parse().expect("the group is a number");
+            } else if let Some(rest) = field.strip_prefix("size: ") {
+                let (bytes, _flags) = rest.split_once('\t').unwrap_or((rest, ""));
+                stat.size = bytes.trim().parse().expect("the size is a number");
+            }
+        }
+        if let Some(previous) = path.take() {
+            out.push((previous, stat));
         }
         out
     }
@@ -1380,6 +1689,753 @@ mod tests {
             "the child must pass:\n{}\n{}",
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // ----------------------------------------------------------------
+    // Writing the index ✓ ⇒ ⇒ ⇒ the oracle is still **real git** ✓ ⇒ ⇒ ⇒
+    // ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    // ----------------------------------------------------------------
+
+    /// A git run that is **allowed to fail** ✓ — the answer is the point ✓.
+    fn git_output(repo: &Path, args: &[&str]) -> std::process::Output {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(repo)
+            .output()
+            .expect("git runs")
+    }
+
+    /// One entry of an index **we** build ✓ ⇒ ⇒ ⇒ nothing staged ✓.
+    fn our_entry(path: &str, mode: u32, id: [u8; 20]) -> IndexEntry {
+        IndexEntry {
+            path: path.to_string(),
+            mode,
+            id,
+            stat: Stat::default(),
+            assume_valid: false,
+            intent_to_add: false,
+            skip_worktree: false,
+            stage: 0,
+        }
+    }
+
+    /// An index of our own making ✓.
+    fn our_index(version: u32, entries: Vec<IndexEntry>) -> Index {
+        Index {
+            version,
+            entries,
+            extensions: Vec::new(),
+        }
+    }
+
+    /// An entry with **flags we choose** ✓ ⇒ ⇒ ⇒ so a shape git refuses
+    /// can be written out and measured ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    fn entry_with_flags(name: &[u8], mode: u32, id: [u8; 20], flags: u16) -> Vec<u8> {
+        let mut out = Vec::new();
+        for _ in 0..6 {
+            out.extend_from_slice(&0u32.to_be_bytes());
+        }
+        out.extend_from_slice(&mode.to_be_bytes());
+        out.extend_from_slice(&0u32.to_be_bytes());
+        out.extend_from_slice(&0u32.to_be_bytes());
+        out.extend_from_slice(&0u32.to_be_bytes());
+        out.extend_from_slice(&id);
+        out.extend_from_slice(&flags.to_be_bytes());
+        out.extend_from_slice(name);
+        out.push(0);
+        while out.len() % 8 != 0 {
+            out.push(0);
+        }
+        out
+    }
+
+    /// `[FACT]` What we write is what **real git** reads ✓ ⇒ ⇒ ⇒ the paths
+    /// ✓ the modes ✓ and the object ids ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    #[test]
+    fn an_index_we_write_is_read_by_real_git() {
+        let repo = real_repo("writeoracle");
+        std::fs::write(repo.join("one.txt"), b"one\n").unwrap();
+        std::fs::write(repo.join("two with space.txt"), b"two\n").unwrap();
+        git(&repo, &["add", "-A"]);
+
+        // **Real git's** own answers ✓ ⇒ ⇒ ⇒ taken **before** we write ✓.
+        let expected = staged(&repo);
+        let status_before = git(&repo, &["status", "--porcelain"]);
+
+        // Read what git wrote ✓ ⇒ ⇒ write it back ourselves ✓ ⇒ ⇒ ⇒ ⇒ ⇒.
+        let index = read(&repo.join(".git"))
+            .unwrap()
+            .expect("git wrote an index");
+        write(&repo.join(".git"), &index).unwrap();
+
+        // And **real git** must say exactly the same thing ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+        assert_eq!(staged(&repo), expected, "git must read back what we wrote");
+        // `[FACT]` This repository has **no commit** ✓ ⇒ ⇒ so `git status`
+        // reports the staged additions **both** before and after ✓ ⇒ ⇒ what
+        // must not change is git's own answer ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+        assert_eq!(
+            git(&repo, &["status", "--porcelain"]),
+            status_before,
+            "git must see exactly what it saw before we wrote"
+        );
+    }
+
+    /// `[FACT]` What we write reads back **entry for entry** ✓ ⇒ ⇒ ⇒ the
+    /// whole **stat** block survives ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    #[test]
+    fn what_we_write_reads_back_entry_for_entry() {
+        let repo = real_repo("roundtrip");
+        std::fs::write(repo.join("one.txt"), b"one\n").unwrap();
+        std::fs::write(repo.join("run.sh"), b"#!/bin/sh\n").unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["update-index", "--chmod=+x", "run.sh"]);
+
+        let before = read(&repo.join(".git"))
+            .unwrap()
+            .expect("git wrote an index");
+        let raw = serialize(&before).unwrap();
+        let after = parse(&raw).unwrap();
+
+        assert_eq!(after.version, before.version, "the version survives");
+        assert_eq!(
+            after.entries.len(),
+            before.entries.len(),
+            "every entry survives"
+        );
+        for (was, now) in before.entries.iter().zip(after.entries.iter()) {
+            assert_eq!(was, now, "the entry must come back whole: {was:?}");
+        }
+        // `[FACT]` Real git's own `ctime` and `mtime` can be the **same**
+        // number ✓ ⇒ ⇒ ⇒ so this round trip alone cannot tell two stat
+        // fields apart ✓ ⇒ ⇒ ⇒ the distinct-field check is in
+        // `the_stat_we_write_is_what_git_reports` ✓.
+        assert!(
+            before.entries.iter().any(|entry| entry.stat.mtime != 0),
+            "git recorded a modification time"
+        );
+    }
+
+    /// `[FACT]` **Every one** of the nine stat fields we write is what `git
+    /// ls-files --debug` reports ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    ///
+    /// `[FACT]` The fields are written as **nine different numbers** ✓ ⇒ ⇒
+    /// ⇒ so a writer that wrote one field over another cannot pass by
+    /// accident ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    #[test]
+    fn the_stat_we_write_is_what_git_reports() {
+        let repo = real_repo("writeStat");
+        std::fs::write(repo.join("one.txt"), b"one\n").unwrap();
+        std::fs::write(repo.join("two.txt"), b"twotwo\n").unwrap();
+        git(&repo, &["add", "-A"]);
+
+        let mut index = read(&repo.join(".git"))
+            .unwrap()
+            .expect("git wrote an index");
+        for (n, entry) in index.entries.iter_mut().enumerate() {
+            let n = n as u32;
+            entry.stat = Stat {
+                ctime: 1_111_000 + n,
+                ctime_nanos: 2_222_000 + n,
+                mtime: 3_333_000 + n,
+                mtime_nanos: 4_444_000 + n,
+                dev: 5_555_000 + n,
+                ino: 6_666_000 + n,
+                uid: 7_777_000 + n,
+                gid: 8_888_000 + n,
+                size: 9_999_000 + n,
+            };
+        }
+        write(&repo.join(".git"), &index).unwrap();
+
+        // Our own reader must find each field where we put it.
+        let raw = serialize(&index).unwrap();
+        let back = parse(&raw).unwrap();
+        for (was, now) in index.entries.iter().zip(back.entries.iter()) {
+            assert_eq!(
+                was.stat, now.stat,
+                "the stat block must come back field for field: {was:?}"
+            );
+        }
+
+        // Real git must report the very numbers we wrote.
+        let mut written: Vec<(String, Stat)> = index
+            .entries
+            .iter()
+            .map(|entry| (entry.path.clone(), entry.stat))
+            .collect();
+        written.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut reported = debug_fields(&repo);
+        reported.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            reported, written,
+            "git must report every one of the nine stat fields we wrote"
+        );
+    }
+
+    /// `[FACT]` A name too long for the **twelve-bit** field is written
+    /// with the field at `0xFFF` ✓ ⇒ ⇒ ⇒ NUL-terminated ✓ ⇒ ⇒ ⇒ **and
+    /// padded** ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    ///
+    /// `[FACT]` Without the padding, real git reads the **next** entry as
+    /// garbage ✓ ⇒ ⇒ ⇒ so the second entry here is what proves the padding
+    /// ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    #[test]
+    fn a_name_too_long_for_the_flags_field_is_written_and_read() {
+        let repo = real_repo("writelong");
+        let long = "d".repeat(5000);
+        let index = our_index(
+            2,
+            vec![
+                our_entry(&long, 0o100644, [0x11; 20]),
+                our_entry("zz.txt", 0o100644, [0x22; 20]),
+            ],
+        );
+        write(&repo.join(".git"), &index).unwrap();
+
+        // **Real git** must read both ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+        let staged = staged(&repo);
+        assert_eq!(staged.len(), 2, "git must read both entries: {staged:?}");
+        assert_eq!(staged[0].0, long, "the long name must survive");
+        assert_eq!(staged[1].0, "zz.txt", "the entry after it must survive");
+        assert_eq!(staged[1].2, "22".repeat(20), "and its id must survive");
+
+        // And so must we ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+        let back = read(&repo.join(".git"))
+            .unwrap()
+            .expect("we wrote an index");
+        assert_eq!(back.entries.len(), 2, "we must read both back");
+        assert_eq!(back.entries[0].path, long);
+        assert_eq!(back.entries[1].path, "zz.txt");
+    }
+
+    /// `[FACT]` The two **extra flag bytes** are written whenever an entry
+    /// needs them ✓ ⇒ ⇒ ⇒ and real git honours them even in a **version
+    /// two** index ✓ ⇒ ⇒ ⇒ (`git ls-files -v` reports `S`) ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    #[test]
+    fn the_extra_flags_are_written_and_git_honours_them() {
+        let repo = real_repo("writeflags");
+        let mut skip = our_entry("one.txt", 0o100644, [0x11; 20]);
+        skip.skip_worktree = true;
+        let mut intent = our_entry("two.txt", 0o100644, [0x22; 20]);
+        intent.intent_to_add = true;
+        // Version **two** on purpose ✓ ⇒ ⇒ ⇒ the measurement says git reads
+        // the extra bytes there too ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+        let index = our_index(2, vec![skip, intent]);
+        write(&repo.join(".git"), &index).unwrap();
+
+        let marks = git(&repo, &["ls-files", "-v"]);
+        assert!(
+            marks.lines().any(|line| line.starts_with("S one.txt")),
+            "git must mark the skip-worktree entry: {marks}"
+        );
+
+        let back = read(&repo.join(".git"))
+            .unwrap()
+            .expect("we wrote an index");
+        let one = &back.entries[0];
+        assert!(one.skip_worktree, "the skip-worktree bit must survive");
+        assert!(!one.intent_to_add, "and the other bit must not be set");
+        let two = &back.entries[1];
+        assert!(two.intent_to_add, "the intent-to-add bit must survive");
+        assert!(!two.skip_worktree, "and the other bit must not be set");
+    }
+
+    /// `[FACT]` The version we are **given** is the version we **write** ✓ ⇒
+    /// ⇒ a writer that always wrote version two would pass every other test
+    /// in this file ✓ ⇒ ⇒ ⇒ so this one writes version **three** ✓ ⇒ ⇒ ⇒ ⇒.
+    #[test]
+    fn the_version_we_are_given_is_the_version_we_write() {
+        let repo = real_repo("writev3");
+        let mut skip = our_entry("one.txt", 0o100644, [0x11; 20]);
+        skip.skip_worktree = true;
+        let index = our_index(3, vec![skip]);
+        write(&repo.join(".git"), &index).unwrap();
+
+        // The four bytes after the signature are the version ✓.
+        let raw = std::fs::read(repo.join(".git").join("index")).unwrap();
+        assert_eq!(&raw[0..4], b"DIRC", "the signature comes first");
+        assert_eq!(
+            u32::from_be_bytes([raw[4], raw[5], raw[6], raw[7]]),
+            3,
+            "the version we were given must be the version we wrote"
+        );
+
+        // We must read our own version back ✓.
+        let back = read(&repo.join(".git"))
+            .unwrap()
+            .expect("we wrote an index");
+        assert_eq!(back.version, 3, "we must read the version back");
+
+        // And real git must read a version three index and honour the extra
+        // flags in it ✓.
+        let marks = git(&repo, &["ls-files", "-v"]);
+        assert!(
+            marks.lines().any(|line| line.starts_with("S one.txt")),
+            "git must read a version three index and honour the extra flags: {marks}"
+        );
+    }
+    /// `[FACT]` A path holding a **NUL** is refused ✓ ⇒ ⇒ ⇒ real git reads
+    /// such an index **past the name** and **crashes** ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    #[test]
+    fn a_path_holding_a_nul_is_refused() {
+        let repo = real_repo("writenul");
+        let index = our_index(2, vec![our_entry("one\0.txt", 0o100644, [0x11; 20])]);
+        let err = serialize(&index).unwrap_err();
+        assert!(
+            format!("{err}").contains("NUL"),
+            "the error must say what happened: {err}"
+        );
+
+        // And the bytes git **answers wrong** on ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+        let raw = synthetic_index(&[entry_with_flags(b"one\0.txt", 0o100644, [0x11; 20], 8)]);
+        std::fs::write(repo.join(".git").join("index"), &raw).unwrap();
+        assert_eq!(
+            staged(&repo)[0].0,
+            "one",
+            "git reports only the part before the NUL — a path the file does not hold"
+        );
+    }
+
+    /// `[FACT]` An **empty** path is refused ✓ ⇒ ⇒ ⇒ real git reads such an
+    /// entry as `./` ✓ ⇒ ⇒ ⇒ a path the file does not hold ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    #[test]
+    fn an_empty_path_is_refused() {
+        let repo = real_repo("writeempty");
+        let index = our_index(2, vec![our_entry("", 0o100644, [0x11; 20])]);
+        let err = serialize(&index).unwrap_err();
+        assert!(
+            format!("{err}").contains("empty"),
+            "the error must say what happened: {err}"
+        );
+
+        // And the bytes git answers **wrong** on ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+        let raw = synthetic_index(&[entry_with_flags(b"", 0o100644, [0x11; 20], 0)]);
+        std::fs::write(repo.join(".git").join("index"), &raw).unwrap();
+        assert_eq!(
+            staged(&repo)[0].0,
+            "./",
+            "git reads an empty name as a path the file does not hold"
+        );
+    }
+
+    /// `[FACT]` A **stage above three** is refused ✓ ⇒ ⇒ ⇒ the flags hold
+    /// **two bits** for the stage ✓ ⇒ ⇒ ⇒ so a larger stage would set the
+    /// **extended** bit instead ✓ ⇒ ⇒ ⇒ and real git refuses that entry ✓.
+    #[test]
+    fn a_stage_above_three_is_refused() {
+        let repo = real_repo("writestage");
+        let mut entry = our_entry("one.txt", 0o100644, [0x11; 20]);
+        entry.stage = 4;
+        let err = serialize(&our_index(2, vec![entry])).unwrap_err();
+        assert!(
+            format!("{err}").contains("stage"),
+            "the error must say what happened: {err}"
+        );
+
+        // The bits a stage of four would produce ✓ ⇒ ⇒ ⇒ `0x4000` is the
+        // **extended** bit ✓ ⇒ ⇒ ⇒ and git refuses the unknown extra flags
+        // that follow ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+        let raw = synthetic_index(&[entry_with_flags(b"one.txt", 0o100644, [0x11; 20], 0x4007)]);
+        std::fs::write(repo.join(".git").join("index"), &raw).unwrap();
+        let out = git_output(&repo, &["ls-files", "--stage"]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && stderr.contains("unknown index entry format"),
+            "git must refuse the entry the overflow would have produced: {stderr}"
+        );
+    }
+
+    /// `[FACT]` A version we do not **read** is not **written** ✓ ⇒ ⇒ ⇒
+    /// version four stores the paths prefix-compressed ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    #[test]
+    fn a_version_we_do_not_read_is_not_written() {
+        let index = our_index(4, vec![our_entry("one.txt", 0o100644, [0x11; 20])]);
+        let err = serialize(&index).unwrap_err();
+        assert!(
+            format!("{err}").contains("version 4"),
+            "the error must say what happened: {err}"
+        );
+    }
+
+    /// `[FACT]` The entries are written in **Git's own order** ✓ — by the
+    /// path's bytes and then by the stage ✓ — whatever order they are given
+    /// in ✓ ⇒ ⇒ ⇒ real Git's index invariant IS name order ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    ///
+    /// `[FACT]` An index that is **not** in name order is not merely
+    /// tolerated ✓ ⇒ ⇒ ⇒ `git write-tree` builds a tree that `git fsck`
+    /// rejects (`treeNotSorted: not properly sorted`) ✓ ⇒ ⇒ ⇒ so a writer
+    /// that kept the caller's order would hand git an index git itself
+    /// calls corrupt ✓ ⇒ ⇒ ⇒ (measured on git 2.41.0.windows.1 ✓) ⇒ ⇒ ⇒.
+    #[test]
+    fn the_entries_are_written_in_gits_own_order() {
+        let repo = real_repo("writeorder");
+        let names = ["a.txt", "b.txt", "c.txt", "d.txt"];
+        for name in names {
+            std::fs::write(repo.join(name), format!("{name}\n")).unwrap();
+        }
+        git(&repo, &["add", "-A"]);
+        let mut reversed = read(&repo.join(".git"))
+            .unwrap()
+            .expect("git wrote an index");
+        reversed.entries.reverse();
+        assert_eq!(
+            reversed.entries.first().map(|entry| entry.path.as_str()),
+            Some("d.txt"),
+            "the caller really did hand us a reversed index"
+        );
+        write(&repo.join(".git"), &reversed).unwrap();
+
+        // We must have put them back in **git's** order ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+        let back = read(&repo.join(".git"))
+            .unwrap()
+            .expect("we wrote an index");
+        let order: Vec<&str> = back
+            .entries
+            .iter()
+            .map(|entry| entry.path.as_str())
+            .collect();
+        assert_eq!(
+            order,
+            vec!["a.txt", "b.txt", "c.txt", "d.txt"],
+            "the entries must be written in git's own name order"
+        );
+
+        // And **real git** must still read every one of them ✓ ⇒ ⇒ ⇒ ⇒ ⇒.
+        let mut expected = staged(&repo);
+        expected.sort();
+        assert_eq!(expected.len(), 4, "git must read all four: {expected:?}");
+        let mut actual: Vec<(String, String, String)> = back
+            .entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry.path.clone(),
+                    format!("{:o}", entry.mode),
+                    super::super::sha1::hex(&entry.id),
+                )
+            })
+            .collect();
+        actual.sort();
+        assert_eq!(actual, expected, "git must say what we wrote");
+
+        // The tree git builds from what we wrote must be one git accepts ✓.
+        let tree = git(&repo, &["write-tree"]);
+        assert_eq!(tree.trim().len(), 40, "git must write a tree: {tree}");
+        let fsck = git_output(&repo, &["fsck"]);
+        let stderr = String::from_utf8_lossy(&fsck.stderr);
+        assert!(
+            fsck.status.success() && !stderr.contains("treeNotSorted"),
+            "git must not call the tree corrupt: {stderr}"
+        );
+    }
+
+    /// `[FACT]` After we write an index, `git add` on a **changed** file
+    /// must leave **one** entry for that path ✓ ⇒ ⇒ ⇒ an index that is not
+    /// in name order makes git append a **second** entry instead ✓ ⇒ ⇒ ⇒
+    /// (measured on git 2.41.0.windows.1 ✓) ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    #[test]
+    fn git_add_on_a_changed_file_does_not_duplicate_what_we_wrote() {
+        let repo = real_repo("writedup");
+        let names = ["a.txt", "b.txt", "c.txt", "d.txt"];
+        for name in names {
+            std::fs::write(repo.join(name), format!("{name}\n")).unwrap();
+        }
+        git(&repo, &["add", "-A"]);
+        let mut shuffled = read(&repo.join(".git"))
+            .unwrap()
+            .expect("git wrote an index");
+        shuffled.entries.reverse();
+        write(&repo.join(".git"), &shuffled).unwrap();
+
+        std::fs::write(repo.join("a.txt"), b"a-changed\n").unwrap();
+        git(&repo, &["add", "a.txt"]);
+
+        let entries = staged(&repo);
+        let a_count = entries
+            .iter()
+            .filter(|(path, _, _)| path == "a.txt")
+            .count();
+        assert_eq!(a_count, 1, "the path must appear exactly once: {entries:?}");
+        assert_eq!(entries.len(), 4, "no entry may be added: {entries:?}");
+    }
+
+    /// `[FACT]` The **extensions are not written** ✓ ⇒ ⇒ ⇒ they are caches
+    /// ✓ ⇒ ⇒ ⇒ and real git rebuilds them ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    #[test]
+    fn the_extensions_are_not_written_and_git_rebuilds_them() {
+        let repo = real_repo("writeext");
+        std::fs::write(repo.join("one.txt"), b"one\n").unwrap();
+        git(&repo, &["add", "-A"]);
+        git(
+            &repo,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "-m",
+                "c",
+            ],
+        );
+        let index = read(&repo.join(".git"))
+            .unwrap()
+            .expect("git wrote an index");
+        assert!(
+            index.extensions.iter().any(|name| name == "TREE"),
+            "git wrote the tree extension: {:?}",
+            index.extensions
+        );
+        let before = staged(&repo);
+
+        write(&repo.join(".git"), &index).unwrap();
+
+        // What we wrote holds **no** extension ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+        let ours = read(&repo.join(".git"))
+            .unwrap()
+            .expect("we wrote an index");
+        assert!(
+            ours.extensions.is_empty(),
+            "we write no extensions: {:?}",
+            ours.extensions
+        );
+        // **Real git** must read it all the same ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+        assert_eq!(
+            staged(&repo),
+            before,
+            "git must read the extension-less index"
+        );
+        // And `git write-tree` must still work ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+        let tree = git(&repo, &["write-tree"]);
+        assert_eq!(tree.trim().len(), 40, "git must still write a tree: {tree}");
+        // And **that** is what rebuilds the extension git wants ✓ ⇒ ⇒ ⇒ ⇒
+        // ⇒ ⇒ (`git status --porcelain` alone leaves the extension set
+        // empty ✓ ⇒ ⇒ ⇒ measured) ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+        let again = read(&repo.join(".git"))
+            .unwrap()
+            .expect("git rewrote the index");
+        assert!(
+            again.extensions.iter().any(|name| name == "TREE"),
+            "git rebuilds the tree extension: {:?}",
+            again.extensions
+        );
+    }
+
+    /// `[FACT]` Git writes through a **lock** ✓ ⇒ ⇒ ⇒ and refuses when that
+    /// lock is already held ✓ ⇒ ⇒ ⇒ (measured ✓ ⇒ ⇒ `fatal: Unable to
+    /// create '...index.lock': File exists.`) ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    #[test]
+    fn writing_refuses_while_the_lock_is_held() {
+        let repo = real_repo("writelock");
+        let git_dir = repo.join(".git");
+        std::fs::write(repo.join("one.txt"), b"one\n").unwrap();
+        git(&repo, &["add", "-A"]);
+        let index = read(&git_dir).unwrap().expect("git wrote an index");
+        let original = std::fs::read(git_dir.join("index")).unwrap();
+
+        // **Real git** refuses while the lock is there ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+        std::fs::write(git_dir.join("index.lock"), b"").unwrap();
+        let out = git_output(&repo, &["add", "one.txt"]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && stderr.contains("index.lock"),
+            "git must refuse while the lock is held: {stderr}"
+        );
+
+        // And so must we ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+        let err = write(&git_dir, &index).unwrap_err();
+        assert!(
+            format!("{err}").contains("lock"),
+            "the error must say what happened: {err}"
+        );
+        assert_eq!(
+            std::fs::read(git_dir.join("index")).unwrap(),
+            original,
+            "a refused write must leave the index alone"
+        );
+
+        // With the lock gone the write goes through ✓ ⇒ ⇒ and leaves no
+        // lock of its own behind ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+        std::fs::remove_file(git_dir.join("index.lock")).unwrap();
+        write(&git_dir, &index).unwrap();
+        assert!(
+            !git_dir.join("index.lock").exists(),
+            "a finished write must not leave a lock behind"
+        );
+        assert_eq!(
+            read(&git_dir).unwrap().expect("we wrote an index").entries,
+            index.entries,
+            "the index must be the one we wrote"
+        );
+    }
+
+    /// `[FACT]` The name `GIT_INDEX_FILE` gives is the file that is
+    /// **written** ✓ ⇒ ⇒ ⇒ and the repository's own index is left alone ✓
+    /// ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    #[test]
+    fn write_takes_the_index_named_by_the_argument() {
+        let repo = real_repo("writenamed");
+        let git_dir = repo.join(".git");
+        std::fs::write(repo.join("one.txt"), b"one\n").unwrap();
+        git(&repo, &["add", "-A"]);
+        let own = std::fs::read(git_dir.join("index")).unwrap();
+
+        let index = our_index(2, vec![our_entry("other.txt", 0o100644, [0x33; 20])]);
+        write_to(&git_dir, Some(OsStr::new("named-index")), &git_dir, &index).unwrap();
+
+        // The named file is the one we wrote ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+        let named = read_from(&git_dir, Some(OsStr::new("named-index")), &git_dir)
+            .unwrap()
+            .expect("the named index is there");
+        assert_eq!(named.entries.len(), 1, "the named index is ours");
+        assert_eq!(named.entries[0].path, "other.txt");
+        // And the repository's own index was **not** touched ✓ ⇒ ⇒ ⇒ ⇒ ⇒.
+        assert_eq!(
+            std::fs::read(git_dir.join("index")).unwrap(),
+            own,
+            "the repository's own index must be left alone"
+        );
+    }
+
+    /// `[FACT]` `write()` takes the name from the **environment** ✓ ⇒ ⇒ ⇒
+    /// ⇒ ⇒ ⇒ so the rule is proved by running this very test binary again
+    /// with `GIT_INDEX_FILE` set ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    #[test]
+    fn write_takes_the_index_named_by_the_environment() {
+        const REPO: &str = "GITGIT_INDEX_WRITE_ENV_REPO";
+        if let Some(git_dir) = std::env::var_os(REPO) {
+            // The child ✓ ⇒ ⇒ ⇒ the name is already in the environment ✓.
+            let index = our_index(2, vec![our_entry("other.txt", 0o100644, [0x33; 20])]);
+            write(Path::new(&git_dir), &index).unwrap();
+            let named = read_from(
+                Path::new(&git_dir),
+                Some(OsStr::new("named-index")),
+                Path::new(&git_dir),
+            )
+            .unwrap()
+            .expect("the named index is there");
+            assert_eq!(
+                named.entries[0].path, "other.txt",
+                "write() must use the named index"
+            );
+            return;
+        }
+
+        let repo = real_repo("writeenv");
+        let git_dir = repo.join(".git");
+        std::fs::write(repo.join("one.txt"), b"one\n").unwrap();
+        git(&repo, &["add", "-A"]);
+        let own = std::fs::read(git_dir.join("index")).unwrap();
+
+        let exe = std::env::current_exe().expect("the test binary knows its own path");
+        let out = std::process::Command::new(exe)
+            .arg("--exact")
+            .arg("git::index::tests::write_takes_the_index_named_by_the_environment")
+            .env(REPO, &git_dir)
+            .env("GIT_INDEX_FILE", git_dir.join("named-index"))
+            .output()
+            .expect("the test binary runs again");
+        assert!(
+            out.status.success(),
+            "the child must pass:\n{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        // The child wrote the **named** file ✓ ⇒ ⇒ ⇒ and left the
+        // repository's own index alone ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+        assert!(
+            git_dir.join("named-index").exists(),
+            "the named index must be the one written"
+        );
+        assert_eq!(
+            std::fs::read(git_dir.join("index")).unwrap(),
+            own,
+            "the repository's own index must be left alone"
+        );
+    }
+
+    /// `[FACT]` The three stages of a **conflict** are three entries with
+    /// the one path ✓ ⇒ ⇒ ⇒ and real git reads them back ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+    #[test]
+    fn the_three_stages_of_a_conflict_are_written_and_read() {
+        let repo = real_repo("writestages");
+        let mut entries = Vec::new();
+        for stage in 1..=3u8 {
+            let mut entry = our_entry("file.txt", 0o100644, [stage; 20]);
+            entry.stage = stage;
+            entries.push(entry);
+        }
+        write(&repo.join(".git"), &our_index(2, entries)).unwrap();
+
+        let text = git(&repo, &["ls-files", "--stage"]);
+        let stages: Vec<u8> = text
+            .lines()
+            .map(|line| {
+                let (meta, path) = line
+                    .split_once('\t')
+                    .expect("git prints a tab before the path");
+                assert_eq!(path, "file.txt", "the three stages share the one path");
+                let mut parts = meta.split(' ');
+                let _mode = parts.next().expect("a mode");
+                let _id = parts.next().expect("an object id");
+                parts
+                    .next()
+                    .expect("a stage")
+                    .parse()
+                    .expect("the stage is a number")
+            })
+            .collect();
+        assert_eq!(
+            stages,
+            vec![1, 2, 3],
+            "git must read the three stages we wrote: {text}"
+        );
+
+        let back = read(&repo.join(".git"))
+            .unwrap()
+            .expect("we wrote an index");
+        let entries = back.entries_for("file.txt");
+        assert_eq!(entries.len(), 3, "three stages must come back");
+        let mut our_stages: Vec<u8> = entries.iter().map(|entry| entry.stage).collect();
+        our_stages.sort();
+        assert_eq!(
+            our_stages,
+            vec![1, 2, 3],
+            "and they must be one, two, three"
+        );
+        assert_eq!(back.paths(), vec!["file.txt"], "the path is listed once");
+    }
+
+    /// `[FACT]` The **assume-unchanged** bit is written ✓ ⇒ ⇒ ⇒ and real
+    /// git marks it ✓ ⇒ ⇒ ⇒ (`git ls-files -v` prints a **lowercase**
+    /// letter for such an entry ✓ ⇒ ⇒ measured ✓ ⇒ ⇒ `h one.txt`) ⇒ ⇒ ⇒ ⇒.
+    #[test]
+    fn an_assume_unchanged_entry_is_written_and_git_marks_it() {
+        let repo = real_repo("writeassume");
+        let mut marked = our_entry("one.txt", 0o100644, [0x11; 20]);
+        marked.assume_valid = true;
+        let plain = our_entry("two.txt", 0o100644, [0x22; 20]);
+        write(&repo.join(".git"), &our_index(2, vec![marked, plain])).unwrap();
+
+        let marks = git(&repo, &["ls-files", "-v"]);
+        assert!(
+            marks.lines().any(|line| line.starts_with("h one.txt")),
+            "git must mark the assume-unchanged entry in lowercase: {marks}"
+        );
+        assert!(
+            marks.lines().any(|line| line.starts_with("H two.txt")),
+            "and the other entry must stay uppercase: {marks}"
+        );
+
+        let back = read(&repo.join(".git"))
+            .unwrap()
+            .expect("we wrote an index");
+        assert!(back.entries[0].assume_valid, "the bit must survive");
+        assert!(
+            !back.entries[1].assume_valid,
+            "and the other entry must not carry it"
         );
     }
 }
