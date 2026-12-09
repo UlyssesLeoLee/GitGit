@@ -66,6 +66,11 @@
 //! set ✓ ⇒ ⇒ ⇒ and a relative name resolves against the **current
 //! directory** ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
 //!
+//! `[FACT]` A name that is **set but empty** is not "unset" — measured on
+//! git 2.41.0.windows.1, `GIT_INDEX_FILE=` makes `git ls-files` report no
+//! paths and `git status` report every file as untracked, so an empty name
+//! is **no index** and never the repository's own.
+//!
 //! # What this checks
 //!
 //! `[FACT]` The file stores the entries in **name order** ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒
@@ -229,6 +234,10 @@ const MIN_ENTRY_BYTES: usize = 64;
 /// directory** ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
 /// `[FACT]` A file that is not there is **no index** ✓ ⇒ ⇒ ⇒ so a
 /// repository with **no** index has **no** tracked paths ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
+/// `[FACT]` A name that is **set but empty** is not "unset" — measured on
+/// git 2.41.0.windows.1, `GIT_INDEX_FILE=` makes `git ls-files` report no
+/// paths and `git status` report every file as untracked, so an empty name
+/// is **no index** and never the repository's own.
 pub fn read(git_dir: &Path) -> Result<Option<Index>> {
     let cwd = std::env::current_dir().map_err(GitGitError::Io)?;
     let named = std::env::var_os("GIT_INDEX_FILE");
@@ -243,7 +252,11 @@ pub fn read(git_dir: &Path) -> Result<Option<Index>> {
 /// ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
 fn read_from(git_dir: &Path, named: Option<&OsStr>, cwd: &Path) -> Result<Option<Index>> {
     let path = match named {
-        Some(value) if !value.is_empty() => {
+        // `[FACT]` A name that is **set but empty** is not "unset": git
+        // resolves it against the current directory and then reports **no**
+        // paths, so it is no index — never the repository's own.
+        Some(value) if value.is_empty() => return Ok(None),
+        Some(value) => {
             let given = PathBuf::from(value);
             if given.is_absolute() {
                 given
@@ -251,7 +264,7 @@ fn read_from(git_dir: &Path, named: Option<&OsStr>, cwd: &Path) -> Result<Option
                 cwd.join(given)
             }
         }
-        _ => git_dir.join("index"),
+        None => git_dir.join("index"),
     };
     let raw = match std::fs::read(&path) {
         Ok(raw) => raw,
@@ -1338,6 +1351,45 @@ mod tests {
         // And a name that is not there is **no index** ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
         let missing = read_from(&git_dir, Some(OsStr::new("no-such-index")), &git_dir).unwrap();
         assert!(missing.is_none(), "a name that is not there is no index");
+    }
+
+    /// `[FACT]` A name that is **set but empty** is not "unset" — real git is
+    /// the oracle here: with `GIT_INDEX_FILE=` it does not report the
+    /// repository's staged path, and neither may this reader.
+    #[test]
+    fn an_explicitly_empty_name_is_no_index() {
+        let repo = real_repo("emptyindexfile");
+        std::fs::write(repo.join("one.txt"), b"one\n").unwrap();
+        git(&repo, &["add", "-A"]);
+        let git_dir = repo.join(".git");
+
+        let out = std::process::Command::new("git")
+            .args(["ls-files"])
+            .current_dir(&repo)
+            .env("GIT_INDEX_FILE", "")
+            .output()
+            .unwrap();
+        let listed = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            !listed.contains("one.txt"),
+            "real git must not report the repository's staged path when the name is empty: {listed:?} (stderr: {})",
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        let own = read_from(&git_dir, None, &repo)
+            .unwrap()
+            .expect("git wrote an index");
+        assert_eq!(
+            own.entries.len(),
+            1,
+            "the repository's own index has one entry"
+        );
+
+        let empty = read_from(&git_dir, Some(OsStr::new("")), &repo).unwrap();
+        assert!(
+            empty.is_none(),
+            "an explicitly empty name is no index, not the repository's own"
+        );
     }
 
     /// `[FACT]` `read()` takes the name from the **environment** ✓ ⇒ ⇒ ⇒
