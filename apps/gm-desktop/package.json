@@ -52,7 +52,8 @@
   "pnpm": {
     "overrides": {
       "postcss-selector-parser": "7.1.7",
-      "minimatch@>=10.0.0 <11.0.0": "11.0.10"
+      "minimatch@>=10.0.0 <11.0.0": "11.0.10",
+      "flat-cache@>=3.0.0 <4.0.0": "4.0.1"
     }
   }
 }
