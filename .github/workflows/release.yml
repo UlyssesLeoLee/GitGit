@@ -396,6 +396,17 @@ jobs:
     # `deb` job does. A glob would match the `-manifest` artifact too.
     outputs:
       version: ${{ steps.meta.outputs.version }}
+      # [FACT] `applies` exists because the `deb-install` copy below carries the
+      # CI job's `if: needs.deb.outputs.applies == 'true'`, and the drift gate
+      # in this job compares the two job definitions line for line. Without
+      # this output that `if:` would evaluate against a missing output, the
+      # release's install proof would be skipped, and the release would ship
+      # with no proof that the .deb installs on a bare machine.
+      #
+      # [FACT] On the release path the .deb always applies: this job builds it
+      # unconditionally, so the value is the literal string 'true' rather than
+      # a detection step's output.
+      applies: 'true'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -651,6 +662,7 @@ jobs:
     # what `needs:` refers to.
     name: release deb installs and links on a stock Ubuntu
     needs: deb
+    if: needs.deb.outputs.applies == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     container:
