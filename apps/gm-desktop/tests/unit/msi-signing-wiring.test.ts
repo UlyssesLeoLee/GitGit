@@ -24,10 +24,13 @@
  *    correct for a pull request, and wrong for the job whose artifacts get
  *    distributed.
  *    [DECIDED 2026-12-11] Both the assert step and the sign step are guarded
- *    by `if: ${{ secrets.MSI_SIGN_PFX_BASE64 != '' }}`, so with no certificate
- *    secret at all they are SKIPPED and the MSIs ship unsigned. That is a
+ *    by `if: env.GITGIT_MSI_PFX_BASE64 != ''`, so with no certificate
+ *    configured they are SKIPPED and the MSIs ship unsigned. That is a
  *    deliberate reversal of the fail-closed behaviour this file was written
  *    against; what replaced it is gate 4 below, which got stricter.
+ *    [FACT] The condition reads the JOB-level variable and not `secrets.`:
+ *    the `secrets` context is not available in an `if:`, and a workflow file
+ *    that reads it there is rejected by GitHub before any job starts.
  * 2. `gm-desktop.yml` signs WITHOUT `-Required`. The mirror image: secrets are
  *    withheld from fork pull requests, so requiring them would redden every
  *    such PR while adding no safety.
@@ -70,6 +73,8 @@ interface WfStep {
 interface WfJob {
   steps?: WfStep[];
   outputs?: Record<string, unknown>;
+  env?: Record<string, unknown>;
+  if?: string;
 }
 
 interface WfDoc {
@@ -124,8 +129,12 @@ describe('msi signing — the release path signs with -Required when a certifica
     // [DECIDED 2026-12-11] Without this guard the release path fails closed on
     // a repository that has bought no certificate: a red run and no release at
     // all, which is how v0.2.0's first run (48432922280) ended. The condition
-    // is on the SECRET rather than on the environment variable, so a secret
-    // that exists but holds an empty value still runs the step and still fails.
+    // reads the job-level environment variable rather than the secret, because
+    // GitHub rejects a workflow file that reads `secrets.` in an `if:`.
+    // [FACT] It cannot tell a missing secret from a secret whose value is
+    // empty: both arrive as the empty string, so both skip these two steps and
+    // the installers ship unsigned. This repository is in the second state
+    // today, and the draft release states it rather than claiming otherwise.
     for (const [label, step] of [
       ['the assert step', assert],
       ['the sign step', sign],
@@ -134,8 +143,55 @@ describe('msi signing — the release path signs with -Required when a certifica
       expect(
         condition,
         `${label} is not guarded, so a repository with no certificate produces a red run and no release`
-      ).toMatch(/secrets\.MSI_SIGN_PFX_BASE64\s*!=\s*''/);
+      ).toMatch(/env\.GITGIT_MSI_PFX_BASE64\s*!=\s*''/);
     }
+  });
+
+  it('the msi job maps the signing secrets at job level, which is what those conditions read', () => {
+    // [FACT] The two conditions above read `env.GITGIT_MSI_PFX_BASE64`, and an
+    // `env` context entry that no job declares is the empty string. Without
+    // this mapping a repository that HAS bought a certificate would skip both
+    // steps and ship unsigned installers while nothing in the run said why.
+    const env = RELEASE.jobs?.['msi']?.env ?? {};
+    expect(
+      Object.keys(env),
+      'the msi job declares no job-level env, so the `if:` on the signing steps reads an undefined variable'
+    ).toEqual(expect.arrayContaining(['GITGIT_MSI_PFX_BASE64', 'GITGIT_MSI_PFX_PASSWORD']));
+    expect(
+      String(env.GITGIT_MSI_PFX_BASE64),
+      'the job-level variable must come from the repository secret'
+    ).toMatch(/secrets\.MSI_SIGN_PFX_BASE64/);
+    expect(
+      String(env.GITGIT_MSI_PFX_PASSWORD),
+      'the job-level variable must come from the repository secret'
+    ).toMatch(/secrets\.MSI_SIGN_PFX_PASSWORD/);
+  });
+
+  it('no workflow decides with the secrets context, which GitHub rejects in an if:', () => {
+    // [FACT] Not hypothetical: the first version of this change guarded the two
+    // steps with `if: ${{ secrets.MSI_SIGN_PFX_BASE64 != '' }}`. The run created
+    // for the branch push failed with no jobs at all and "This run likely
+    // failed because of a workflow file issue" — GitHub does not make the
+    // `secrets` context available to an `if:` conditional.
+    const offenders: string[] = [];
+    for (const file of readdirSync(WORKFLOW_DIR).filter((f) => f.endsWith('.yml'))) {
+      const doc = load(file);
+      for (const [jobId, job] of Object.entries(doc.jobs ?? {})) {
+        if (typeof (job as WfJob).if === 'string' && /secrets\./.test(String((job as WfJob).if))) {
+          offenders.push(`${file} :: ${jobId} (job-level if)`);
+        }
+        for (const step of job.steps ?? []) {
+          if (/secrets\./.test(String(step.if ?? ''))) {
+            offenders.push(`${file} :: ${jobId} :: ${step.name ?? '(unnamed step)'}`);
+          }
+        }
+      }
+    }
+    expect(
+      offenders,
+      'these conditions read the secrets context. GitHub rejects a workflow file that does that in an `if:`, ' +
+        'so the run fails before any job starts. Map the secret into a job-level `env:` and test that instead.'
+    ).toEqual([]);
   });
 
   it('the certificate reaches the script as an environment variable, not an argument', () => {

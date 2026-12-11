@@ -43,11 +43,15 @@
 #
 # [FACT] It signs WHEN a certificate is configured. The `msi` job's
 # `Assert the signing material is configured` and `Sign the MSIs` steps both
-# carry `if: ${{ secrets.MSI_SIGN_PFX_BASE64 != '' }}`, and inside them
+# carry `if: env.GITGIT_MSI_PFX_BASE64 != ''`, and inside them
 # `sign-msi.ps1` is still called with `-Required`. With no certificate
 # configured those two steps are skipped, the MSIs stay unsigned, and the
 # draft-release job states that in the body and in the release title instead
 # of refusing to attach anything.
+# [FACT] That condition reads the JOB-level environment variable, not
+# `secrets.`: the `secrets` context is not available in an `if:`, and a
+# workflow file that uses it there is rejected by GitHub — the run fails with
+# no jobs at all.
 #
 # [DECIDED 2026-12-11] The release path used to fail closed with no
 # certificate: no draft release was produced at all. That made a tag produce a
@@ -884,6 +888,21 @@ jobs:
     needs: verify-tag
     runs-on: windows-latest
     timeout-minutes: 45
+    # [FACT] The two signing secrets are mapped at JOB level because the
+    # `secrets` context is not available in an `if:` conditional — GitHub
+    # rejects the workflow file outright when it is used there (observed: the
+    # run created for this branch's push failed with no jobs at all and
+    # "This run likely failed because of a workflow file issue"). The `env`
+    # context IS available in a step's `if:`, so the two steps below decide
+    # whether to run by reading the job-level variable.
+    #
+    # [FACT] The steps still declare their own `env:` with the same two
+    # variables and the same values, so whichever of the two mappings a step's
+    # `if:` sees, the condition evaluates identically; the scripts read the
+    # values from the environment either way.
+    env:
+      GITGIT_MSI_PFX_BASE64: ${{ secrets.MSI_SIGN_PFX_BASE64 }}
+      GITGIT_MSI_PFX_PASSWORD: ${{ secrets.MSI_SIGN_PFX_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -910,18 +929,18 @@ jobs:
       # the first thing the log says, and the build never starts.
       #
       # [DECIDED 2026-12-11] The `if:` is what makes an unsigned release
-      # possible. With no `MSI_SIGN_PFX_BASE64` secret at all there is nothing
-      # to assert, and asserting it would fail the job and produce no release.
-      # The condition is on the SECRET, not on the environment variable: a
-      # secret that exists but holds an empty value still runs this step and
-      # still fails, because "configured to nothing" is a mistake worth
-      # stopping for, while "no certificate has been bought" is a state the
-      # release path now ships in and states.
+      # possible. With no certificate at all there is nothing to assert, and
+      # asserting it would fail the job and produce no release. The condition
+      # reads the JOB-level `GITGIT_MSI_PFX_BASE64` (see the job's `env:` note
+      # for why it is not `secrets.` here). [FACT] It cannot distinguish a
+      # missing secret from a secret whose value is empty: both arrive as the
+      # empty string, so both skip this step and the installers ship unsigned,
+      # which the draft release then states.
       #
       # [FACT] The secrets arrive as environment variables, never as
       # arguments, so the passphrase never reaches a command line or the log.
       - name: Assert the signing material is configured
-        if: ${{ secrets.MSI_SIGN_PFX_BASE64 != '' }}
+        if: env.GITGIT_MSI_PFX_BASE64 != ''
         shell: pwsh
         env:
           GITGIT_MSI_PFX_BASE64: ${{ secrets.MSI_SIGN_PFX_BASE64 }}
@@ -996,12 +1015,13 @@ jobs:
       # distributed.
       #
       # [DECIDED 2026-12-11] The `if:` decides whether it runs at all. With no
-      # `MSI_SIGN_PFX_BASE64` secret the step is skipped and the MSIs ship
-      # unsigned; the draft-release job derives that from the staged manifest
-      # and says so in the body and in the release title. A secret that exists
-      # but is empty still runs this step and still fails.
+      # certificate the step is skipped and the MSIs ship unsigned; the
+      # draft-release job derives that from the staged manifest and says so in
+      # the body and in the release title. [FACT] A secret that exists but is
+      # empty is indistinguishable from a missing one here, and is skipped the
+      # same way.
       - name: Sign the MSIs
-        if: ${{ secrets.MSI_SIGN_PFX_BASE64 != '' }}
+        if: env.GITGIT_MSI_PFX_BASE64 != ''
         shell: pwsh
         # Secrets arrive as environment variables, never as arguments, so the
         # passphrase never reaches a command line or the log.
