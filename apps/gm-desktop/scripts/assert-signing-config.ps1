@@ -14,6 +14,12 @@
     [FACT] `.github/workflows/release.yml` calls it with `-Required` in the
     `msi` job - but it calls it AFTER `build-msi.ps1` has produced the
     installers.
+    [FACT] Since 2026-12-11 both that call and this script's own step are
+    guarded by `if: ${{ secrets.MSI_SIGN_PFX_BASE64 != '' }}`. With no
+    certificate secret at all the release path skips them and ships unsigned
+    installers, stated in the draft release body and title; this script runs
+    only when a certificate was configured, so a failure here means the
+    material is half-configured rather than absent.
 
     [INFERENCE] So a missing certificate is discovered only after a build that
     takes minutes, and by then the reason the run is red has scrolled off the
@@ -185,11 +191,11 @@ $report = @(
     '  that is why the daily msi job in gm-desktop.yml signs only when the material happens to be there, and does not require it'
     ''
     'consequence:'
-    '  no release is produced. The msi job of .github/workflows/release.yml fails closed, the draft-release job that would create the draft release never runs, and no draft release exists.'
+    '  no release is produced. This step runs only when the MSI_SIGN_PFX_BASE64 secret is set, so reaching it with missing material means the material is half-configured: the msi job of .github/workflows/release.yml fails closed, the draft-release job that would create the draft release never runs, and no draft release exists.'
 )
 
 if ($Required) {
-    $report += '  this run requires signed installers: the release path signs with -Required, so unsigned installers may not ship.'
+    $report += '  with no MSI_SIGN_PFX_BASE64 secret at all this step is skipped and the release path ships unsigned installers, stated in the draft release body and title. This run reached it, so a certificate was configured and is expected to be complete.'
 }
 
 # [FACT] The report goes to the error stream, because it IS the error, and
