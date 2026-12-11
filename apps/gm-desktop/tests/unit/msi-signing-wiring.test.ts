@@ -19,9 +19,15 @@
  *
  * ## What each gate actually holds
  *
- * 1. `release.yml` signs with `-Required`. Without it a missing secret is a
- *    printed NOTE and exit 0 — correct for a pull request, and exactly wrong
- *    for the one job whose artifacts get distributed.
+ * 1. `release.yml` signs with `-Required` WHEN a certificate is configured.
+ *    Without `-Required` a missing secret is a printed NOTE and exit 0 —
+ *    correct for a pull request, and wrong for the job whose artifacts get
+ *    distributed.
+ *    [DECIDED 2026-12-11] Both the assert step and the sign step are guarded
+ *    by `if: ${{ secrets.MSI_SIGN_PFX_BASE64 != '' }}`, so with no certificate
+ *    secret at all they are SKIPPED and the MSIs ship unsigned. That is a
+ *    deliberate reversal of the fail-closed behaviour this file was written
+ *    against; what replaced it is gate 4 below, which got stricter.
  * 2. `gm-desktop.yml` signs WITHOUT `-Required`. The mirror image: secrets are
  *    withheld from fork pull requests, so requiring them would redden every
  *    such PR while adding no safety.
@@ -29,9 +35,13 @@
  *    bytes, and the verifier cross-checks `manifest.json` against the files on
  *    disk, so verifying first would compare signed files against the hashes
  *    recorded for unsigned ones.
- * 4. The release body takes its signing claim from a step output. A hardcoded
- *    "Unsigned" is a stale claim the moment signing works, and a hardcoded
- *    "Signed" would be worse — it would be a claim nothing verified.
+ * 4. The release body AND the release title take their signing claim from a
+ *    step output. A hardcoded "Unsigned" is a stale claim the moment signing
+ *    works, and a hardcoded "Signed" would be worse — it would be a claim
+ *    nothing verified. [DECIDED 2026-12-11] An unsigned result is no longer
+ *    refused; it is stated, in the body and in the title, because the release
+ *    path now ships unsigned installers. What is still refused is a signing
+ *    status that cannot be stated at all.
  *
  * These are structural assertions over YAML. Nothing here executes a signing
  * operation; `sign-msi.ps1` proves itself by running, and this proves the
@@ -54,6 +64,7 @@ interface WfStep {
   uses?: string;
   with?: Record<string, unknown>;
   env?: Record<string, unknown>;
+  if?: string;
 }
 
 interface WfJob {
@@ -87,7 +98,7 @@ const SCRIPT = join(APP_DIR, 'scripts', 'sign-msi.ps1');
 const SIGN_SCRIPT = 'sign-msi.ps1';
 const VERIFY_SCRIPT = 'verify-msi.ps1';
 
-describe('msi signing — the release path requires it', () => {
+describe('msi signing — the release path signs with -Required when a certificate is configured', () => {
   it('release.yml signs the MSIs with -Required', () => {
     const steps = jobSteps(RELEASE, 'msi');
     const i = indexOfScript(steps, SIGN_SCRIPT);
@@ -99,6 +110,32 @@ describe('msi signing — the release path requires it', () => {
       'release.yml signs without -Required, so a missing certificate is a NOTE and exit 0. ' +
         'That is right for a pull request and wrong for the job whose artifacts are distributed.'
     ).toMatch(/-Required\b/);
+  });
+
+  it('both the assert step and the sign step are skipped when no certificate secret exists', () => {
+    const steps = jobSteps(RELEASE, 'msi');
+    const sign = steps[indexOfScript(steps, SIGN_SCRIPT)];
+    const assert = steps.find(
+      (s) => typeof s.run === 'string' && s.run.includes('assert-signing-config.ps1')
+    );
+
+    expect(assert, 'release.yml msi job never calls assert-signing-config.ps1').toBeDefined();
+
+    // [DECIDED 2026-12-11] Without this guard the release path fails closed on
+    // a repository that has bought no certificate: a red run and no release at
+    // all, which is how v0.2.0's first run (48432922280) ended. The condition
+    // is on the SECRET rather than on the environment variable, so a secret
+    // that exists but holds an empty value still runs the step and still fails.
+    for (const [label, step] of [
+      ['the assert step', assert],
+      ['the sign step', sign],
+    ] as const) {
+      const condition = String(step?.if ?? '');
+      expect(
+        condition,
+        `${label} is not guarded, so a repository with no certificate produces a red run and no release`
+      ).toMatch(/secrets\.MSI_SIGN_PFX_BASE64\s*!=\s*''/);
+    }
   });
 
   it('the certificate reaches the script as an environment variable, not an argument', () => {
@@ -181,7 +218,7 @@ describe('msi signing — the release body states what was built', () => {
     ).toContain('${{ steps.signing.outputs.notice }}');
   });
 
-  it('the notice is derived from the manifest, and an unsigned result is refused', () => {
+  it('the notice is derived from the manifest, and an unsigned result is STATED', () => {
     const steps = jobSteps(RELEASE, 'draft-release');
     const i = steps.findIndex((s) => s.name?.includes('signing notice'));
     expect(i, 'no step derives the signing notice').toBeGreaterThanOrEqual(0);
@@ -189,12 +226,38 @@ describe('msi signing — the release body states what was built', () => {
     const run = steps[i].run as string;
     expect(run, 'the notice must read the staged manifest').toContain('msi-manifest.json');
     expect(run, 'the notice must read the signing block').toMatch(/\.signing\.signed/);
-    // Fail-closed: an unsigned release is refused rather than published with a
-    // softer caption.
+
+    // [DECIDED 2026-12-11] Both outcomes are written, and each one names
+    // itself. An unsigned release used to be refused outright; it is now
+    // stated, because the release path ships unsigned installers when no
+    // certificate is configured.
+    expect(run, 'the unsigned branch writes no notice').toMatch(/\*\*Unsigned\.\*\*/);
+    expect(run, 'the signed branch writes no notice').toMatch(/\*\*Signed\.\*\*/);
     expect(
       run,
-      'the signing notice must fail the job when the manifest records no signature'
+      'the unsigned branch must mark the release title too, or the title would claim more than the body'
+    ).toMatch(/title=\(unsigned draft\)/);
+    expect(
+      run,
+      'the unsigned branch still refuses to attach a release. The release path now ships unsigned installers and says so.'
+    ).not.toMatch(/Refusing to attach an unsigned release/);
+
+    // What is still refused is a signing status that cannot be STATED: with no
+    // manifest in the staging directory neither sentence would be true.
+    expect(
+      run,
+      'a missing manifest must still fail the job, because then the signing status cannot be stated at all'
     ).toMatch(/exit 1/);
+  });
+
+  it('the release title carries the unsigned marker only when the installers are unsigned', () => {
+    const name = String((releaseStep?.with as Record<string, unknown>)?.name ?? '');
+    expect(name.length, 'the release step declares no name').toBeGreaterThan(0);
+    expect(
+      name,
+      'the title is hardcoded. It must take the marker from the same manifest-derived step output as the body, ' +
+        'or the title would claim something the build did not establish.'
+    ).toContain('${{ steps.signing.outputs.title }}');
   });
 });
 

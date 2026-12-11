@@ -1052,9 +1052,10 @@ GitHub repo → Settings → Branches → Add rule for `dev`:
 
 ### MSI 代码签名证书：怎么进 CI（2026-11-11）
 
-> `[FACT]` **证书还在采购中。** 签名链路本身已就位、并在发布路径强制
-> （`sign-msi.ps1 -Required`），但仓内**没有**任何证书，所以下面这两个 secret
-> **目前是未设置状态**。这不是缺陷，是采购未完成。
+> `[FACT]` **证书还在采购中。** 签名链路本身已就位；发布路径**在证书存在时**强制
+> （`sign-msi.ps1 -Required`），**没有证书时**跳过签名、发不签名的安装包并在 draft
+> release 的正文与标题里如实写明（2026-12-11 改，见 `docs/plan/v0-tasks.md` 决策日志）。
+> 仓内**没有**任何证书，所以下面这两个 secret **目前是未设置状态**。这不是缺陷，是采购未完成。
 
 | 环节 | 内容 |
 | --- | --- |
@@ -1063,7 +1064,7 @@ GitHub repo → Settings → Branches → Add rule for `dev`:
 | 在 workflow 里怎么变成环境变量 | `secrets.MSI_SIGN_PFX_BASE64` → `GITGIT_MSI_PFX_BASE64`；`secrets.MSI_SIGN_PFX_PASSWORD` → `GITGIT_MSI_PFX_PASSWORD` |
 | 什么时候可用 | **只在有这些 secret 的上下文里**：`release.yml`（打 `v*` tag 或 `workflow_dispatch`） |
 | 什么时候不可用 | **fork 的 PR 上没有**：GitHub 不向 fork 的 PR 下发 repository secrets。`[INFERENCE]` 同仓分支的 PR 是拿得到的——所以 `gm-desktop.yml` 的日常 `msi` job 读同一个 secret，但**不带** `-Required`，有就签、没有就跳过 |
-| 缺了会怎样 | `release.yml` 的 `msi` job **红**，**不产出任何 release**：`draft-release` job 被跳过，草稿 release 根本不会创建 |
+| 缺了会怎样 | **完全没有这个 secret** → `release.yml` 的断言步与签名步被 `if:` 跳过，MSI 不签名，draft release 照常产出，正文写 `**Unsigned.**`、标题带 `(unsigned draft)`。**secret 存在但值为空 / 只有一半** → 断言步照跑并**红**，**不产出任何 release**：`draft-release` job 被跳过，草稿 release 根本不会创建 |
 
 `[FACT]` 秘密**只以环境变量**的形式投递：workflow 里是 `env:` 映射，不是命令行参数，
 所以口令既不会进命令行，也不会进日志行。
@@ -1071,7 +1072,9 @@ GitHub repo → Settings → Branches → Add rule for `dev`:
 `[FACT]` `release.yml` 的 `msi` job 在**构建之前**先跑
 `apps/gm-desktop/scripts/assert-signing-config.ps1 -Required`
 （`Assert the signing material is configured` 步）：**先断言证书在不在**，再花十几分钟
-构建。缺证书时第一分钟就红，而不是构建完才红。
+构建。半配置的材料在第一分钟就红，而不是构建完才红。该步带
+`if: ${{ secrets.MSI_SIGN_PFX_BASE64 != '' }}`——条件判的是 secret，所以「设了但为空」
+仍会跑、仍会红。
 
 `[FACT]` 断言脚本的失败消息说清三件事：缺的是哪个变量（以及是没设、还是只有空白）、
 证书怎么投递（secret 名、环境变量名、谁设、什么时候有）、以及后果（**不产出任何

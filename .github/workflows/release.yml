@@ -41,17 +41,27 @@
 # produced a `latest.json` would advertise an update channel that no
 # install can actually use.
 #
-# [FACT] It DOES sign. The `msi` job calls `sign-msi.ps1 -Required`, and the
-# release body refuses to be created at all unless the staged MSI manifest
-# records a signature. So this file cannot produce an unsigned release, and
-# the only artefact it ships unsigned is the `.dmg`.
+# [FACT] It signs WHEN a certificate is configured. The `msi` job's
+# `Assert the signing material is configured` and `Sign the MSIs` steps both
+# carry `if: ${{ secrets.MSI_SIGN_PFX_BASE64 != '' }}`, and inside them
+# `sign-msi.ps1` is still called with `-Required`. With no certificate
+# configured those two steps are skipped, the MSIs stay unsigned, and the
+# draft-release job states that in the body and in the release title instead
+# of refusing to attach anything.
+#
+# [DECIDED 2026-12-11] The release path used to fail closed with no
+# certificate: no draft release was produced at all. That made a tag produce a
+# red run and no release, which is how v0.2.0's first run (48432922280) ended.
+# The certificate has not been procured, so the release path now ships
+# unsigned installers and says so. The property that is kept is the one that
+# mattered: a release must not describe itself as something it is not. It is
+# enforced by the manifest-derived notice and the derived title, not by
+# refusing to publish.
 #
 # [DECIDED 2026-10-25] The title the draft-release job used to carry,
-# "(unsigned draft)", was stale and has been removed. Signing stays
-# required — that is the design — and a certificate-backed release is the
-# only supported outcome; the certificate is being procured. The title
-# described an outcome this file cannot produce, and a release that
-# misdescribes its own artefacts is worse than one that says less.
+# "(unsigned draft)", was stale and had been removed while signing was
+# mandatory. It is derived again, from the same manifest the notice reads, so
+# it is present exactly when the installers are unsigned.
 #
 # TAGGING RULES, AND WHY THEY ARE ENFORCED
 # =========================================
@@ -882,25 +892,36 @@ jobs:
           # branch, and a build from a branch is not a build of the tag.
           ref: ${{ needs.verify-tag.outputs.tag }}
 
-      # The signing material is asserted BEFORE anything is built.
+      # The signing material is asserted BEFORE anything is built, and only
+      # when a certificate is configured at all.
       #
       # [FACT] `sign-msi.ps1` already fails closed when the certificate is
       # missing, and the `Sign the MSIs` step further down calls it with
       # `-Required`.
       # [FACT] That call happens AFTER `build-msi.ps1`, which produces the
       # installers.
-      # [INFERENCE] So a missing certificate used to be discovered only after
-      # a build that takes minutes, by which time the reason the run is red
-      # has scrolled off the top of the log.
+      # [INFERENCE] So a half-configured certificate used to be discovered only
+      # after a build that takes minutes, by which time the reason the run is
+      # red has scrolled off the top of the log.
       #
       # This step is that same assertion, moved to the front of the job: it
       # reads the same two environment variables and reports the same
       # condition, but it runs first. "The certificate is not there" is then
       # the first thing the log says, and the build never starts.
       #
+      # [DECIDED 2026-12-11] The `if:` is what makes an unsigned release
+      # possible. With no `MSI_SIGN_PFX_BASE64` secret at all there is nothing
+      # to assert, and asserting it would fail the job and produce no release.
+      # The condition is on the SECRET, not on the environment variable: a
+      # secret that exists but holds an empty value still runs this step and
+      # still fails, because "configured to nothing" is a mistake worth
+      # stopping for, while "no certificate has been bought" is a state the
+      # release path now ships in and states.
+      #
       # [FACT] The secrets arrive as environment variables, never as
       # arguments, so the passphrase never reaches a command line or the log.
       - name: Assert the signing material is configured
+        if: ${{ secrets.MSI_SIGN_PFX_BASE64 != '' }}
         shell: pwsh
         env:
           GITGIT_MSI_PFX_BASE64: ${{ secrets.MSI_SIGN_PFX_BASE64 }}
@@ -969,12 +990,18 @@ jobs:
       # first means the verification covers exactly what ships, and it runs once
       # rather than twice — `msiexec /a` is not cheap.
       #
-      # `-Required` is the point of this step. Without it a missing secret is a
-      # printed NOTE and exit 0, which is correct for a pull-request build and
-      # wrong here: a release that ships unsigned installers while believing it
-      # signed them is exactly what the "Unsigned" warning in the release body
-      # exists to prevent, and it would end up being the warning that lies.
+      # `-Required` is the point of this step WHEN it runs: without it a
+      # missing secret is a printed NOTE and exit 0, which is correct for a
+      # pull-request build and wrong for the job whose artifacts get
+      # distributed.
+      #
+      # [DECIDED 2026-12-11] The `if:` decides whether it runs at all. With no
+      # `MSI_SIGN_PFX_BASE64` secret the step is skipped and the MSIs ship
+      # unsigned; the draft-release job derives that from the staged manifest
+      # and says so in the body and in the release title. A secret that exists
+      # but is empty still runs this step and still fails.
       - name: Sign the MSIs
+        if: ${{ secrets.MSI_SIGN_PFX_BASE64 != '' }}
         shell: pwsh
         # Secrets arrive as environment variables, never as arguments, so the
         # passphrase never reaches a command line or the log.
@@ -1069,10 +1096,12 @@ jobs:
       # worse than one with no description. It is derived from the staged
       # manifest instead, so the claim tracks what actually shipped.
       #
-      # Fail-closed on the unsigned branch: the msi job signs with `-Required`,
-      # so reaching here unsigned means something upstream did not do what it
-      # said. Publishing a release that claims less than it should is a
-      # decision a human makes, not one this step makes for them.
+      # [DECIDED 2026-12-11] The unsigned branch no longer fails the job. It
+      # states the fact in the body and adds "(unsigned draft)" to the title,
+      # because the release path now ships unsigned installers when no
+      # certificate is configured. What is still refused is the case where the
+      # signing status cannot be STATED at all — no manifest reached the
+      # staging directory — because then neither sentence would be true.
       - name: Derive the signing notice from the manifest that was built
         id: signing
         run: |
@@ -1086,35 +1115,35 @@ jobs:
             exit 1
           fi
           signed=$(jq -r '.signing.signed // false' "$m")
-          if [ "$signed" != "true" ]; then
-            echo "::error::$m records no signature, but the release path requires signed installers. Refusing to attach an unsigned release; publish manually if that is genuinely intended."
-            exit 1
+          if [ "$signed" = "true" ]; then
+            subject=$(jq -r '.signing.subject' "$m")
+            echo "notice=**Signed.** The MSI variants carry an Authenticode signature ($subject), RFC 3161-timestamped. The .dmg is still unnotarised and will trigger Gatekeeper." >> "$GITHUB_OUTPUT"
+            echo "title=" >> "$GITHUB_OUTPUT"
+            echo "signing: signed ($subject)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "notice=**Unsigned.** No code-signing certificate is configured for this project, so the MSI variants carry no Authenticode signature and Windows SmartScreen will warn on install. The .dmg is unnotarised and will trigger Gatekeeper." >> "$GITHUB_OUTPUT"
+            echo "title=(unsigned draft)" >> "$GITHUB_OUTPUT"
+            echo "signing: UNSIGNED" >> "$GITHUB_STEP_SUMMARY"
           fi
-          subject=$(jq -r '.signing.subject' "$m")
-          echo "notice=**Signed.** The MSI variants carry an Authenticode signature ($subject), RFC 3161-timestamped. The .dmg is still unnotarised and will trigger Gatekeeper." >> "$GITHUB_OUTPUT"
-          echo "signing: $subject" >> "$GITHUB_STEP_SUMMARY"
 
       # `draft: true` is the entire safety property of this workflow. The
       # release exists and is inspectable, and nobody outside the
       # repository can reach it until a human publishes it.
       #
-      # [DECIDED 2026-10-25] The name below used to say "(unsigned draft)",
-      # and this workflow cannot produce an unsigned draft:
+      # [DECIDED 2026-12-11] The title carries "(unsigned draft)" again, and
+      # it is DERIVED rather than hardcoded: `${{ steps.signing.outputs.title }}`
+      # is empty when the manifest records a signature and "(unsigned draft)"
+      # when it does not. A hardcoded suffix would be the same lie in the other
+      # direction the moment a certificate is configured.
       #
-      #   * the `msi` job signs with `-Required`, so with no certificate
-      #     configured the job is red and NO release is produced at all;
-      #   * the step above refuses to attach a release whose MSI manifest
-      #     records no signature, and the notice it writes into the body
-      #     says "**Signed.**".
-      #
-      # The name advertised an outcome the pipeline cannot reach. Signing
-      # stays required — that is the design — and the certificate is being
-      # procured, so the name is what gives way: it no longer says
-      # "(unsigned draft)".
+      # The separating space lives in the template rather than in the output
+      # value, so the suffix never depends on a leading space surviving the
+      # step-output parser; a signed release then ends with one trailing space,
+      # which is invisible in a release title.
       #
       # What IS settled here, and holds either way: the release must not
       # describe itself as something it is not. That is what the
-      # manifest-derived notice and the fail-closed check above enforce.
+      # manifest-derived notice and the derived title enforce.
       - name: Create the draft release
         id: draft
         uses: softprops/action-gh-release@v2
@@ -1124,7 +1153,7 @@ jobs:
           # release would have been tagged with a version while its body
           # advertised a branch.
           tag_name: ${{ needs.verify-tag.outputs.tag }}
-          name: 'gitgit Desktop ${{ needs.verify-tag.outputs.version }}'
+          name: 'gitgit Desktop ${{ needs.verify-tag.outputs.version }} ${{ steps.signing.outputs.title }}'
           draft: true
           prerelease: false
           # The Corresponding Source section in the body below is the OTHER
