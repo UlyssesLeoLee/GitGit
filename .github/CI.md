@@ -1064,7 +1064,7 @@ GitHub repo → Settings → Branches → Add rule for `dev`:
 | 在 workflow 里怎么变成环境变量 | `secrets.MSI_SIGN_PFX_BASE64` → `GITGIT_MSI_PFX_BASE64`；`secrets.MSI_SIGN_PFX_PASSWORD` → `GITGIT_MSI_PFX_PASSWORD` |
 | 什么时候可用 | **只在有这些 secret 的上下文里**：`release.yml`（打 `v*` tag 或 `workflow_dispatch`） |
 | 什么时候不可用 | **fork 的 PR 上没有**：GitHub 不向 fork 的 PR 下发 repository secrets。`[INFERENCE]` 同仓分支的 PR 是拿得到的——所以 `gm-desktop.yml` 的日常 `msi` job 读同一个 secret，但**不带** `-Required`，有就签、没有就跳过 |
-| 缺了会怎样 | **完全没有这个 secret** → `release.yml` 的断言步与签名步被 `if:` 跳过，MSI 不签名，draft release 照常产出，正文写 `**Unsigned.**`、标题带 `(unsigned draft)`。**secret 存在但值为空 / 只有一半** → 断言步照跑并**红**，**不产出任何 release**：`draft-release` job 被跳过，草稿 release 根本不会创建 |
+| 缺了会怎样 | **完全没有这个 secret，或这个 secret 存在但值为空** → `release.yml` 的断言步与签名步被 `if:` 跳过（条件读到的都是空串），MSI 不签名，draft release 照常产出，正文写 `**Unsigned.**`、标题带 `(unsigned draft)`。**只有一半**（`MSI_SIGN_PFX_BASE64` 非空而密码缺失）→ 条件成立，断言步照跑并**红**，**不产出任何 release**：`draft-release` job 被跳过，草稿 release 根本不会创建。`[FACT]` 这个条件**分不出**「没设」与「设了但为空」——两者到达环境里都是空串 |
 
 `[FACT]` 秘密**只以环境变量**的形式投递：workflow 里是 `env:` 映射，不是命令行参数，
 所以口令既不会进命令行，也不会进日志行。
@@ -1073,8 +1073,11 @@ GitHub repo → Settings → Branches → Add rule for `dev`:
 `apps/gm-desktop/scripts/assert-signing-config.ps1 -Required`
 （`Assert the signing material is configured` 步）：**先断言证书在不在**，再花十几分钟
 构建。半配置的材料在第一分钟就红，而不是构建完才红。该步带
-`if: ${{ secrets.MSI_SIGN_PFX_BASE64 != '' }}`——条件判的是 secret，所以「设了但为空」
-仍会跑、仍会红。
+`if: env.GITGIT_MSI_PFX_BASE64 != ''`，读的是 **`msi` 作业级 `env:` 映射**——`secrets`
+上下文不能用在 `if:` 里，用了 GitHub 会直接拒绝整个 workflow 文件（实测：run
+`48821452336` 创建即失败、jobs 总数 0）。`[FACT]` 因此「设了但为空」**不会**让这一步
+跑起来：空值与没设到达环境里都是空串，两步都被跳过、MSI 不签名；只有
+`MSI_SIGN_PFX_BASE64` 非空而密码缺失时，断言步才跑并红。
 
 `[FACT]` 断言脚本的失败消息说清三件事：缺的是哪个变量（以及是没设、还是只有空白）、
 证书怎么投递（secret 名、环境变量名、谁设、什么时候有）、以及后果（**不产出任何
