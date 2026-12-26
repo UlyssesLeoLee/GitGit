@@ -7,6 +7,7 @@ use clap::{Parser, Subcommand};
 use crate::cloud::DiskKind;
 use crate::config::{VaultBackend, DEFAULT_BIND, DEFAULT_REPOS_DIR, DEFAULT_VAULT_FILE_ROOT};
 use crate::identity::command::{AccessCommand, TeamCommand, TokenCommand, UserCommand};
+use crate::project::command::ProtectCommand;
 
 /// `gitgit` — a tiny local Git HTTP server (MVP).
 #[derive(Debug, Parser)]
@@ -150,6 +151,10 @@ pub enum Command {
     /// Who may read, push to and manage a repository.
     #[command(subcommand)]
     Access(AccessCommand),
+
+    /// Which branches and tags are protected, and from whom (per ADR-0032).
+    #[command(subcommand)]
+    Protect(ProtectCommand),
 
     /// The newest entries of the audit log, newest first.
     Audit {

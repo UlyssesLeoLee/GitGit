@@ -99,6 +99,7 @@ use crate::repo::DiffTarget;
 use crate::server::access;
 use crate::server::http::AppState;
 use crate::server::identity_api;
+use crate::server::project_api;
 use crate::server::vault_versioned::{VaultVersionDiff, VaultVersionSummary};
 
 // ─── Response / request DTOs ──────────────────────────────────────────────
@@ -325,9 +326,9 @@ pub(crate) fn api_error(err: GitGitError) -> Response {
         GitGitError::Unauthenticated => (StatusCode::UNAUTHORIZED, Some("unauthenticated")),
         GitGitError::Forbidden(_) => (StatusCode::FORBIDDEN, Some("forbidden")),
         GitGitError::Identity(_) => (StatusCode::INTERNAL_SERVER_ERROR, Some("identity_store")),
-        GitGitError::IdentityInvalid(_) => (StatusCode::BAD_REQUEST, Some("bad_request")),
-        GitGitError::IdentityNotFound(_) => (StatusCode::NOT_FOUND, Some("not_found")),
-        GitGitError::IdentityConflict(_) => (StatusCode::CONFLICT, Some("conflict")),
+        GitGitError::InvalidRequest(_) => (StatusCode::BAD_REQUEST, Some("bad_request")),
+        GitGitError::NotFound(_) => (StatusCode::NOT_FOUND, Some("not_found")),
+        GitGitError::Conflict(_) => (StatusCode::CONFLICT, Some("conflict")),
         // `[FACT]` The working-tree endpoints have their own causes, and
         // each one deserves its own status: a server that was never told
         // where the checkouts live cannot serve them (501), a repository
@@ -364,7 +365,7 @@ pub(crate) fn api_error(err: GitGitError) -> Response {
     // anybody is authenticated: the details go to the log only.
     let error = if let GitGitError::Identity(_) = &err {
         tracing::error!(error = %err, "identity store");
-        "the identity store is unavailable".to_string()
+        "a settings file on the server cannot be read; see the server log".to_string()
     } else {
         format!("{err}")
     };
@@ -426,9 +427,14 @@ pub fn build_api_router(state: AppState) -> Router<AppState> {
 
     let protected = Router::new()
         .route("/repos", get(list_repos).post(identity_api::create_repo))
-        .merge(with_role(code, Role::Reporter))
         .merge(with_role(
-            worktree.merge(identity_api::maintainer_routes()),
+            code.merge(project_api::reader_routes()),
+            Role::Reporter,
+        ))
+        .merge(with_role(
+            worktree
+                .merge(identity_api::maintainer_routes())
+                .merge(project_api::maintainer_routes()),
             Role::Maintainer,
         ))
         .merge(with_role(identity_api::owner_routes(), Role::Owner))
@@ -533,9 +539,9 @@ async fn require_repo_role(
             "this needs the {} role in `{name}`",
             role.as_str()
         ))),
-        Ok(Decision::Hidden | Decision::Authenticate) => api_error(GitGitError::IdentityNotFound(
-            format!("repository `{name}`"),
-        )),
+        Ok(Decision::Hidden | Decision::Authenticate) => {
+            api_error(GitGitError::NotFound(format!("repository `{name}`")))
+        }
         Err(e) => api_error(e),
     }
 }
@@ -1758,6 +1764,32 @@ mod tests {
         ("PUT", "/api/repos/alpha/members/user/alice"),
         ("DELETE", "/api/repos/alpha/members/user/alice"),
         ("PUT", "/api/repos/alpha/visibility"),
+        ("GET", "/api/repos/alpha/settings"),
+        ("PUT", "/api/repos/alpha/settings/push_rules"),
+        ("GET", "/api/repos/alpha/branches"),
+        ("DELETE", "/api/repos/alpha/branches?branch=x"),
+        ("GET", "/api/repos/alpha/merge_requests"),
+        ("POST", "/api/repos/alpha/merge_requests"),
+        ("GET", "/api/repos/alpha/merge_requests/1"),
+        ("PATCH", "/api/repos/alpha/merge_requests/1"),
+        ("GET", "/api/repos/alpha/merge_requests/1/commits"),
+        ("GET", "/api/repos/alpha/merge_requests/1/diff"),
+        ("POST", "/api/repos/alpha/merge_requests/1/threads"),
+        ("PUT", "/api/repos/alpha/merge_requests/1/threads/1"),
+        ("POST", "/api/repos/alpha/merge_requests/1/threads/1"),
+        ("PUT", "/api/repos/alpha/merge_requests/1/threads/1/notes/2"),
+        (
+            "DELETE",
+            "/api/repos/alpha/merge_requests/1/threads/1/notes/2",
+        ),
+        ("POST", "/api/repos/alpha/merge_requests/1/suggestions"),
+        ("PUT", "/api/repos/alpha/merge_requests/1/approval"),
+        ("DELETE", "/api/repos/alpha/merge_requests/1/approval"),
+        ("POST", "/api/repos/alpha/merge_requests/1/review"),
+        ("POST", "/api/repos/alpha/merge_requests/1/rebase"),
+        ("GET", "/api/repos/alpha/merge_requests/1/conflicts"),
+        ("POST", "/api/repos/alpha/merge_requests/1/conflicts"),
+        ("POST", "/api/repos/alpha/merge_requests/1/merge"),
         ("GET", "/api/user"),
         ("GET", "/api/users"),
         ("PUT", "/api/users/alice"),

@@ -29,6 +29,8 @@ use url::form_urlencoded;
 use crate::config::Config;
 use crate::error::GitGitError;
 use crate::identity::{Decision, IdentityStore, Principal, Role, Scope};
+use crate::project::service::Projects;
+use crate::project::ProjectStore;
 use crate::server::access;
 use crate::server::auth::AdminCredentialStore;
 use crate::server::smart::announce_frame;
@@ -110,6 +112,8 @@ pub struct AppState {
     pub admin: Arc<AdminCredentialStore>,
     /// Users, tokens, teams and per-repository roles (ADR-0031).
     pub identity: IdentityStore,
+    /// Branch rules and merge requests (ADR-0032).
+    pub projects: Projects,
     /// Which upload-pack answers a fetch ✓ — git's binary ✓ or this
     /// repository's own ✓.
     ///
@@ -143,8 +147,14 @@ impl AppState {
         vault: Arc<dyn VersionedVault>,
         admin: Arc<AdminCredentialStore>,
     ) -> Self {
+        let identity = IdentityStore::for_repos_dir(&config.repos_dir);
         Self {
-            identity: IdentityStore::for_repos_dir(&config.repos_dir),
+            projects: Projects {
+                store: ProjectStore::for_repos_dir(&config.repos_dir),
+                identity: identity.clone(),
+                root_name: admin.current().user.clone(),
+            },
+            identity,
             config: Arc::new(config),
             vault,
             admin,
@@ -326,17 +336,16 @@ async fn handle_repo_any(
                 Ok(who) => who,
                 Err(resp) => return resp,
             };
-            if let Err(resp) = resolve_repo(&state, name) {
-                return resp;
-            }
-            // A push that cannot be recorded is not accepted.
+            let path = match resolve_repo(&state, name) {
+                Ok(path) => path,
+                Err(resp) => return resp,
+            };
             let repo = name.strip_suffix(".git").unwrap_or(name);
-            if let Err(e) = state
-                .identity
-                .audit(who.name(), "repo.push", repo, "authorized")
+            let request = match crate::server::push::admit(&state, &who, repo, &path, request).await
             {
-                return internal_error(e);
-            }
+                Ok(request) => request,
+                Err(resp) => return resp,
+            };
             serve_rpc(
                 &state,
                 name,

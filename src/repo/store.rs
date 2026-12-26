@@ -71,7 +71,7 @@ pub async fn create_new_bare_repo(config: &Config, name: &str) -> Result<PathBuf
     let path = config.repo_path(name)?;
     std::fs::create_dir(&path).map_err(|source| {
         if source.kind() == std::io::ErrorKind::AlreadyExists {
-            GitGitError::IdentityConflict(format!("repository `{name}` already exists"))
+            GitGitError::Conflict(format!("repository `{name}` already exists"))
         } else {
             GitGitError::InitRepo {
                 path: path.clone(),

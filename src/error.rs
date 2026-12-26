@@ -55,17 +55,17 @@ pub enum GitGitError {
     #[error("identity store: {0}")]
     Identity(String),
 
-    /// An identity request that can never be right (HTTP 400).
-    #[error("invalid identity request: {0}")]
-    IdentityInvalid(String),
+    /// A request that can never be right (HTTP 400).
+    #[error("invalid request: {0}")]
+    InvalidRequest(String),
 
-    /// A user, token, team or member that is not there (HTTP 404).
+    /// Something the request names that is not there (HTTP 404).
     #[error("not found: {0}")]
-    IdentityNotFound(String),
+    NotFound(String),
 
     /// The request clashes with what is already there (HTTP 409).
     #[error("conflict: {0}")]
-    IdentityConflict(String),
+    Conflict(String),
 
     /// I/O error not covered by a more specific variant.
     #[error("io error: {0}")]

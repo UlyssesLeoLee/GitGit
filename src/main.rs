@@ -304,6 +304,9 @@ async fn run_init_repo(config: &Config, name: &str) -> anyhow::Result<()> {
         // open the new one.
         let stem = name.strip_suffix(".git").unwrap_or(name);
         identity_store(config).register_repo("(cli)", stem, None)?;
+        let default = gitgit::project::git::Git::open(&path)?.default_branch()?;
+        gitgit::project::ProjectStore::for_repos_dir(&config.repos_dir)
+            .register(stem, default.as_deref())?;
     }
     println!("created bare repo at {}", path.display());
     Ok(())
@@ -834,6 +837,12 @@ async fn main() -> anyhow::Result<()> {
         Command::Access(sub) => {
             print_result(identity::run_access(&identity_store(&config), &config, sub))
         }
+        Command::Protect(sub) => print_result(gitgit::project::command::run_protect(
+            &gitgit::project::ProjectStore::for_repos_dir(&config.repos_dir),
+            &identity_store(&config),
+            &config,
+            sub,
+        )),
         Command::Audit { limit } => {
             print_result(identity::run_audit(&identity_store(&config), limit))
         }

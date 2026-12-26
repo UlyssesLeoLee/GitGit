@@ -246,6 +246,19 @@ gitgit audit --limit 20
 > **不兼容变更（2026-12-26）**：仓库默认**私有**，匿名 `clone` / `fetch` 会被拒。
 > 要恢复匿名读取，对该仓库执行 `gitgit access visibility <repo> public`。
 
+分支保护与合并请求（C1、C2，设计见 [ADR-0032](docs/adr/0032-branch-protection-and-merge-requests.md)）：
+
+```bash
+gitgit protect list demo
+gitgit protect branch demo 'release/*' --push none --merge maintainer
+gitgit protect tag demo 'v*' --create maintainer
+```
+
+> 新建的仓库会自动保护默认分支：只有 maintainer 及以上可以推送和合并，且不能强制推送。
+> 已有的仓库不受影响。要取消，执行 `gitgit protect remove <repo> <branch>`。
+
+推送规则、审批规则、合并方式在控制台的「规则」页设置，合并请求在「合并请求」页。
+
 顶层参数：`--bind`（默认 `127.0.0.1:8080`，仅本机；需要局域网访问时显式传 `--bind 0.0.0.0:8080`）、`--repos-dir`、`--vault-file-root`。
 
 ### HTTP API

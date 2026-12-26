@@ -21,6 +21,7 @@ pub mod error;
 pub mod git;
 pub mod identity;
 pub mod objectstore;
+pub mod project;
 pub mod remote;
 pub mod repo;
 pub mod server;

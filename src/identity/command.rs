@@ -195,7 +195,7 @@ pub fn run_token(store: &IdentityStore, command: TokenCommand) -> Output {
         TokenCommand::List { user } => {
             let directory = store.load()?;
             if !directory.users.contains_key(&user) {
-                return Err(GitGitError::IdentityNotFound(format!("user `{user}`")));
+                return Err(GitGitError::NotFound(format!("user `{user}`")));
             }
             let rows = directory.tokens.iter().filter(|t| t.user == user).map(|t| {
                 let scopes: Vec<_> = t.scopes.iter().map(|s| s.as_str()).collect();
@@ -254,9 +254,7 @@ pub fn run_access(store: &IdentityStore, config: &Config, command: AccessCommand
     // A typo must not leave settings waiting for a repository that does
     // not exist yet.
     if !config.repo_path(&repo)?.join("HEAD").is_file() {
-        return Err(GitGitError::IdentityNotFound(format!(
-            "repository `{repo}`"
-        )));
+        return Err(GitGitError::NotFound(format!("repository `{repo}`")));
     }
     let who = Principal::Root { name: ACTOR.into() };
     let kind = |team| {

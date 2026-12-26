@@ -213,7 +213,12 @@ $milestones = @(
     @{ Name='private_clone_rejected';        Pattern='anonymous clone of the private repository failed' },
     @{ Name='public_clone_allowed';          Pattern='anonymous clone of the public repository succeeded' },
     @{ Name='token_push_allowed';            Pattern='push with the token succeeded' },
-    @{ Name='revoked_token_push_rejected';   Pattern='push with the revoked token failed' }
+    @{ Name='revoked_token_push_rejected';   Pattern='push with the revoked token failed' },
+    # ADR-0032: a new repository's default branch is protected, and a merge
+    # request is the way into it.
+    @{ Name='protected_push_rejected';       Pattern='(?<!force )push to the protected branch was refused' },
+    @{ Name='protected_force_push_rejected'; Pattern='force push to the protected branch was refused' },
+    @{ Name='merge_request_merged';          Pattern='merge request !\d+ was merged into the protected branch' }
 )
 
 # The `build` milestone is conditional on the tier actually building. With

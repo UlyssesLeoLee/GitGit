@@ -77,7 +77,7 @@ fn json<T: Serialize>(result: Result<T>) -> Response {
 }
 
 fn invalid(what: &str, raw: &str) -> GitGitError {
-    GitGitError::IdentityInvalid(format!("unknown {what} {raw:?}"))
+    GitGitError::InvalidRequest(format!("unknown {what} {raw:?}"))
 }
 
 // ─── Accounts ─────────────────────────────────────────────────────────────
@@ -157,7 +157,7 @@ async fn put_user(
         .and_then(|d| match d.users.get(&user) {
             Some(existing) => {
                 if body.kind.is_some_and(|k| k != existing.kind) {
-                    return Err(GitGitError::IdentityConflict(
+                    return Err(GitGitError::Conflict(
                         "the kind of an existing user cannot change".to_string(),
                     ));
                 }
@@ -371,6 +371,11 @@ pub(crate) async fn create_repo(
     let result = async {
         repo::create_new_bare_repo(&state.config, &name).await?;
         state.identity.register_repo(who.name(), &name, owner)?;
+        let git = crate::project::git::Git::open(&state.config.repo_path(&name)?)?;
+        state
+            .projects
+            .store
+            .register(&name, git.default_branch()?.as_deref())?;
         if body.visibility != Visibility::Private {
             state
                 .identity

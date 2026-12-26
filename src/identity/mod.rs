@@ -64,17 +64,17 @@ fn validate_name(what: &str, name: &str) -> Result<()> {
     if ok {
         return Ok(());
     }
-    Err(GitGitError::IdentityInvalid(format!(
+    Err(GitGitError::InvalidRequest(format!(
         "{what} name {name:?}: use 1-{MAX_NAME_LEN} of a-z 0-9 - _ . and start with a letter or digit"
     )))
 }
 
 fn missing(what: &str, name: &str) -> GitGitError {
-    GitGitError::IdentityNotFound(format!("{what} `{name}`"))
+    GitGitError::NotFound(format!("{what} `{name}`"))
 }
 
 fn exists(what: &str, name: &str) -> GitGitError {
-    GitGitError::IdentityConflict(format!("{what} `{name}` already exists"))
+    GitGitError::Conflict(format!("{what} `{name}` already exists"))
 }
 
 /// One line of the audit log.
@@ -255,7 +255,7 @@ impl IdentityStore {
     ) -> Result<()> {
         validate_name("user", name)?;
         if name.eq_ignore_ascii_case(reserved) {
-            return Err(GitGitError::IdentityConflict(format!(
+            return Err(GitGitError::Conflict(format!(
                 "`{name}` is the bootstrap administrator's name"
             )));
         }
@@ -326,13 +326,13 @@ impl IdentityStore {
     ) -> Result<IssuedToken> {
         validate_name("token", name)?;
         if scopes.is_empty() {
-            return Err(GitGitError::IdentityInvalid(
+            return Err(GitGitError::InvalidRequest(
                 "a token needs at least one scope".to_string(),
             ));
         }
         let now = now_unix_ms();
         if expires_at_unix_ms.is_some_and(|at| at <= now) {
-            return Err(GitGitError::IdentityInvalid(
+            return Err(GitGitError::InvalidRequest(
                 "the expiry is already in the past".to_string(),
             ));
         }

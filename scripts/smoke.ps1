@@ -20,6 +20,9 @@
        the running server, and that a push is rejected all the same.
        Then push with a user's token, revoke it, and verify the next
        push is rejected.
+       In between, with the same token: a push to the protected default
+       branch is refused and says why, and a merge request takes the same
+       commit there once a maintainer merges it.
     8. Kill the server, print PASS / FAIL.
 
     Portable: runs on Windows pwsh 7 and on ubuntu-latest CI runners.
@@ -461,7 +464,7 @@ foreach ($cliArgs in @(
     $cliOut = & $bin @cliArgs --repos-dir $reposDir 2>&1
     if ($LASTEXITCODE -ne 0) { Fail "gitgit $($cliArgs -join ' ') failed: $($cliOut -join "`n")" }
 }
-$userToken = (& $bin token create smoke-dev smoke --scopes write_repository --repos-dir $reposDir | Select-Object -Last 1).Trim()
+$userToken = (& $bin token create smoke-dev smoke --scopes write_repository,api --repos-dir $reposDir | Select-Object -Last 1).Trim()
 if ($LASTEXITCODE -ne 0 -or -not $userToken) { Fail "token create failed" }
 $tokenUrl = "http://smoke-dev:$userToken@127.0.0.1:$port/repos/$RepoName.git"
 Push-Location $tmpdir
@@ -469,6 +472,40 @@ try {
     Invoke-Git -c credential.helper= push $tokenUrl "HEAD:refs/heads/by-token" 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) { Fail "a push with a developer's token failed" }
     Write-Status "  push with the token succeeded"
+
+    # The default branch of a new repository is protected (ADR-0032).
+    $refusal = (Invoke-Git -c credential.helper= push $tokenUrl "HEAD:refs/heads/$defaultBranch" 2>&1) -join "`n"
+    if ($LASTEXITCODE -eq 0) { Fail "a developer pushed to the protected branch" }
+    if ($refusal -notmatch 'protected branch') { Fail "the refusal does not say why: $refusal" }
+    Write-Status "  push to the protected branch was refused"
+    # An administrator may push there, but nobody rewrites it.
+    $adminUrl = "http://$Credential@127.0.0.1:$port/repos/$RepoName.git"
+    $old = (Invoke-Git -C $bareRepo rev-parse "refs/heads/$defaultBranch").Trim()
+    Invoke-Git checkout -q --orphan rewritten | Out-Null
+    Invoke-Git commit -q -m 'another history' | Out-Null
+    $refusal = (Invoke-Git -c credential.helper= push --force $adminUrl "HEAD:refs/heads/$defaultBranch" 2>&1) -join "`n"
+    if ($LASTEXITCODE -eq 0) { Fail "the protected branch was force-pushed" }
+    if ($refusal -notmatch 'force-pushed') { Fail "the refusal does not say why: $refusal" }
+    if ((Invoke-Git -C $bareRepo rev-parse "refs/heads/$defaultBranch").Trim() -ne $old) { Fail "a refused push moved the branch" }
+    Write-Status "  force push to the protected branch was refused"
+
+    function Invoke-Api([string]$Login, [string]$Method, [string]$Path, $Body) {
+        $basic = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Login))
+        Invoke-RestMethod -Method $Method -Uri "http://127.0.0.1:$port/api/repos/$RepoName$Path" `
+            -Headers @{ authorization = "Basic $basic" } -ContentType 'application/json' `
+            -Body ($Body | ConvertTo-Json -Depth 9)
+    }
+    $mr = Invoke-Api "smoke-dev:$userToken" Post '/merge_requests' @{
+        title = 'smoke'; source_branch = 'by-token'; target_branch = $defaultBranch }
+    if (-not $mr.mergeable) { Fail "the merge request cannot be merged: $($mr.checks | ConvertTo-Json -Compress)" }
+    if ($mr.can.merge) { Fail "a developer may merge into the protected branch" }
+    $mr = Invoke-Api $Credential Post "/merge_requests/$($mr.iid)/merge" @{ head_sha = $mr.head_sha }
+    $tip = (Invoke-Git -C $bareRepo rev-parse "refs/heads/$defaultBranch").Trim()
+    if ($mr.state -ne 'merged' -or $mr.merged.sha -ne $tip) { Fail "the merge request did not move the branch" }
+    Invoke-Git -C $bareRepo merge-base --is-ancestor $mr.head_sha $tip | Out-Null
+    if ($LASTEXITCODE -ne 0) { Fail "the merged branch lacks the source commit" }
+    Write-Status "  merge request !$($mr.iid) was merged into the protected branch"
+
     & $bin token revoke smoke-dev smoke --repos-dir $reposDir | Out-Null
     if ($LASTEXITCODE -ne 0) { Fail "token revoke failed" }
     Invoke-Git -c credential.helper= push $tokenUrl "HEAD:refs/heads/after-revoke" 2>&1 | Out-Null
