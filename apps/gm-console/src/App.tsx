@@ -1,11 +1,36 @@
 import { lazy, Suspense } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
-import { AppShell, ErrorBoundary, Loading, LoginGate, Toasts } from '@/components';
+import {
+  AppShell,
+  Breadcrumbs,
+  ErrorBoundary,
+  Loading,
+  LoginGate,
+  RepoCrumbs,
+  Toasts,
+} from '@/components';
+import { useTranslate } from '@/i18n/runtime';
 
 const Home = lazy(() => import('./routes/Home').then((m) => ({ default: m.Home })));
 const RepoDetail = lazy(() =>
   import('./routes/RepoDetail').then((m) => ({ default: m.RepoDetail })),
 );
+const MergeRequests = lazy(() =>
+  import('./routes/MergeRequests').then((m) => ({ default: m.MergeRequests })),
+);
+const NewMergeRequest = lazy(() =>
+  import('./routes/NewMergeRequest').then((m) => ({ default: m.NewMergeRequest })),
+);
+const MergeRequestDetail = lazy(() =>
+  import('./routes/MergeRequestDetail').then((m) => ({ default: m.MergeRequestDetail })),
+);
+const RepoSettings = lazy(() =>
+  import('./routes/RepoSettings').then((m) => ({ default: m.RepoSettings })),
+);
+const Members = lazy(() => import('./routes/Members').then((m) => ({ default: m.Members })));
+const Users = lazy(() => import('./routes/Users').then((m) => ({ default: m.Users })));
+const Teams = lazy(() => import('./routes/Teams').then((m) => ({ default: m.Teams })));
+const AuditLog = lazy(() => import('./routes/AuditLog').then((m) => ({ default: m.AuditLog })));
 const Vault = lazy(() => import('./routes/Vault').then((m) => ({ default: m.Vault })));
 const VaultKeyDetail = lazy(() =>
   import('./routes/VaultKeyDetail').then((m) => ({ default: m.VaultKeyDetail })),
@@ -23,8 +48,11 @@ const LAZY_FALLBACK = (
   </div>
 );
 
-function Topbar({ title }: { title: string }) {
-  return <span className="truncate text-sm font-medium">{title}</span>;
+/** The trail of a page of the server; both are message keys. */
+function Topbar({ title, area, to }: { title: string; area?: string; to?: string }) {
+  const t = useTranslate();
+  const page = { label: t(title) };
+  return <Breadcrumbs trail={area ? [{ label: t(area), to }, page] : [page]} />;
 }
 
 /**
@@ -47,13 +75,48 @@ export function App() {
           <AppShell
             topbar={
               <Routes>
-                <Route path="/" element={<Topbar title="Repositories" />} />
-                <Route path="/repos/:name" element={<Topbar title="Repository" />} />
-                <Route path="/vault" element={<Topbar title="Vault" />} />
-                <Route path="/vault/:key" element={<Topbar title="Vault key" />} />
-                <Route path="/vault/:key/diff" element={<Topbar title="Diff" />} />
-                <Route path="/vault/:key/restore" element={<Topbar title="Restore" />} />
-                <Route path="/settings" element={<Topbar title="Settings" />} />
+                <Route path="/" element={<Topbar title="nav.repositories" />} />
+                <Route path="/repos/:name" element={<RepoCrumbs />} />
+                <Route
+                  path="/repos/:name/merge_requests"
+                  element={<RepoCrumbs page="nav.mergeRequests" />}
+                />
+                <Route
+                  path="/repos/:name/merge_requests/new"
+                  element={<RepoCrumbs page="mr.new" />}
+                />
+                <Route
+                  path="/repos/:name/merge_requests/:iid"
+                  element={<RepoCrumbs page="nav.mergeRequests" />}
+                />
+                <Route path="/repos/:name/settings" element={<RepoCrumbs page="nav.rules" />} />
+                <Route path="/repos/:name/members" element={<RepoCrumbs page="nav.members" />} />
+                <Route
+                  path="/admin/users"
+                  element={<Topbar area="nav.admin" title="nav.users" />}
+                />
+                <Route
+                  path="/admin/teams"
+                  element={<Topbar area="nav.admin" title="nav.teams" />}
+                />
+                <Route
+                  path="/admin/audit"
+                  element={<Topbar area="nav.admin" title="nav.audit" />}
+                />
+                <Route path="/vault" element={<Topbar title="app.nav.vault" />} />
+                <Route
+                  path="/vault/:key"
+                  element={<Topbar title="vault.keyName" area="app.nav.vault" to="/vault" />}
+                />
+                <Route
+                  path="/vault/:key/diff"
+                  element={<Topbar title="vault.diff.title" area="app.nav.vault" to="/vault" />}
+                />
+                <Route
+                  path="/vault/:key/restore"
+                  element={<Topbar title="vault.restore.title" area="app.nav.vault" to="/vault" />}
+                />
+                <Route path="/settings" element={<Topbar title="app.nav.settings" />} />
                 {/*
                   `[FACT]` The content `<Routes>` below carries `/404` and
                   `*`; this one did not, so every unmatched path left the
@@ -63,8 +126,8 @@ export function App() {
                   no match renders nothing, so the visible symptom was an
                   empty topbar above the 404 page rather than a crash.
                 */}
-                <Route path="/404" element={<Topbar title="Not found" />} />
-                <Route path="*" element={<Topbar title="Not found" />} />
+                <Route path="/404" element={<Topbar title="nav.notFound" />} />
+                <Route path="*" element={<Topbar title="nav.notFound" />} />
               </Routes>
             }
           >
@@ -83,6 +146,70 @@ export function App() {
                   element={
                     <ErrorBoundary scope="route:repo-detail">
                       <RepoDetail />
+                    </ErrorBoundary>
+                  }
+                />
+                <Route
+                  path="/repos/:name/merge_requests"
+                  element={
+                    <ErrorBoundary scope="route:mrs">
+                      <MergeRequests />
+                    </ErrorBoundary>
+                  }
+                />
+                <Route
+                  path="/repos/:name/merge_requests/new"
+                  element={
+                    <ErrorBoundary scope="route:mr-new">
+                      <NewMergeRequest />
+                    </ErrorBoundary>
+                  }
+                />
+                <Route
+                  path="/repos/:name/merge_requests/:iid"
+                  element={
+                    <ErrorBoundary scope="route:mr-detail">
+                      <MergeRequestDetail />
+                    </ErrorBoundary>
+                  }
+                />
+                <Route
+                  path="/repos/:name/settings"
+                  element={
+                    <ErrorBoundary scope="route:repo-settings">
+                      <RepoSettings />
+                    </ErrorBoundary>
+                  }
+                />
+                <Route
+                  path="/repos/:name/members"
+                  element={
+                    <ErrorBoundary scope="route:members">
+                      <Members />
+                    </ErrorBoundary>
+                  }
+                />
+                <Route
+                  path="/admin/users"
+                  element={
+                    <ErrorBoundary scope="route:users">
+                      <Users />
+                    </ErrorBoundary>
+                  }
+                />
+                <Route
+                  path="/admin/teams"
+                  element={
+                    <ErrorBoundary scope="route:teams">
+                      <Teams />
+                    </ErrorBoundary>
+                  }
+                />
+                <Route
+                  path="/admin/audit"
+                  element={
+                    <ErrorBoundary scope="route:audit">
+                      <AuditLog />
                     </ErrorBoundary>
                   }
                 />

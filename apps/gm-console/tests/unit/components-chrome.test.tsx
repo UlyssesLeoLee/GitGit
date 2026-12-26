@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MockInstance } from 'vitest';
-import { act, render, screen } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { Sidebar } from '@/components/Sidebar';
@@ -35,7 +35,25 @@ describe('Sidebar', () => {
     renderInRouter(<Sidebar open={false} onClose={() => {}} />);
     const nav = screen.getByRole('navigation', { name: 'Sections' });
     expect(nav).toBeInTheDocument();
-    expect(screen.getAllByRole('link')).toHaveLength(3);
+    expect(within(nav).getAllByRole('link')).toHaveLength(3);
+    // Outside of a repository there is nothing but these and administration.
+    expect(screen.getAllByRole('link')).toHaveLength(6);
+  });
+
+  it('puts the pages of the open repository first', () => {
+    renderInRouter(
+      <Sidebar open={false} onClose={() => {}} />,
+      '/repos/my%20repo/merge_requests/3',
+    );
+    const project = screen.getByRole('navigation', { name: 'my repo' });
+    const links = within(project).getAllByRole('link');
+    expect(links.map((l) => l.getAttribute('href'))).toEqual([
+      '/repos/my%20repo',
+      '/repos/my%20repo/merge_requests',
+      '/repos/my%20repo/members',
+      '/repos/my%20repo/settings',
+    ]);
+    expect(links.map((l) => l.getAttribute('aria-current'))).toEqual([null, 'page', null, null]);
   });
 
   it('marks the repos link as the current page at the root', () => {

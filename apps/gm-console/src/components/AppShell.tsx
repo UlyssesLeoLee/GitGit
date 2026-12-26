@@ -22,10 +22,10 @@ export function AppShell({ children, topbar }: AppShellProps) {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
   return (
-    <div className="flex h-full min-h-screen">
+    <div className="flex min-h-screen">
       <Sidebar open={drawerOpen} onClose={() => setDrawerOpen(false)} />
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 flex items-center gap-3 border-b border-slate-200 bg-white/80 px-4 py-3 backdrop-blur dark:border-slate-800 dark:bg-slate-950/80">
+        <header className="sticky top-0 z-20 flex h-16 shrink-0 items-center gap-3 border-b-[3px] border-[color:var(--ink)] bg-white pl-4 pr-44 dark:bg-slate-900 md:pl-8">
           <button
             type="button"
             className="btn-secondary md:hidden"
@@ -35,11 +35,11 @@ export function AppShell({ children, topbar }: AppShellProps) {
           >
             ☰
           </button>
-          <div className="min-w-0 flex-1 truncate text-sm text-slate-600 dark:text-slate-300">
-            {topbar}
-          </div>
+          <div className="min-w-0 flex-1 truncate text-sm">{topbar}</div>
         </header>
-        <main className="min-w-0 flex-1 px-4 py-6 md:px-8">{children}</main>
+        <main className="mx-auto w-full min-w-0 max-w-7xl flex-1 px-4 py-8 md:px-8">
+          {children}
+        </main>
       </div>
     </div>
   );

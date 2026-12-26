@@ -49,12 +49,12 @@ export function VaultDiff() {
   return (
     <section aria-labelledby="vault-diff-title" className="space-y-6">
       <header>
-        <h1 id="vault-diff-title" className="font-mono text-2xl font-semibold">
+        <h1 id="vault-diff-title" className="comic-name text-2xl">
           {decoded} — {t('vault.diff.title')}
         </h1>
         <button
           type="button"
-          className="btn-ghost mt-2"
+          className="btn-secondary mt-4 px-3 py-1"
           onClick={() => navigate(`/vault/${encodeURIComponent(decoded)}`)}
         >
           ← {t('app.actions.back')}
@@ -62,7 +62,7 @@ export function VaultDiff() {
       </header>
 
       {list.length < 2 ? (
-        <EmptyState title={t('vault.title')} description={t('vault.noVersions')} icon="?" />
+        <EmptyState title={t('vault.title')} description={t('vault.noVersions')} />
       ) : (
         <>
           <form
@@ -83,7 +83,7 @@ export function VaultDiff() {
                     `/vault/${encodeURIComponent(decoded)}/diff?base=${e.target.value}&head=${head ?? ''}`,
                   )
                 }
-                className="select"
+                className="input"
               >
                 {list.map((v) => (
                   <option key={v.version} value={v.version}>
@@ -101,7 +101,7 @@ export function VaultDiff() {
                     `/vault/${encodeURIComponent(decoded)}/diff?base=${base ?? ''}&head=${e.target.value}`,
                   )
                 }
-                className="select"
+                className="input"
               >
                 {list.map((v) => (
                   <option key={v.version} value={v.version}>
