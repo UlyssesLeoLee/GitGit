@@ -6,6 +6,7 @@ use clap::{Parser, Subcommand};
 
 use crate::cloud::DiskKind;
 use crate::config::{VaultBackend, DEFAULT_BIND, DEFAULT_REPOS_DIR, DEFAULT_VAULT_FILE_ROOT};
+use crate::identity::command::{AccessCommand, TeamCommand, TokenCommand, UserCommand};
 
 /// `gitgit` — a tiny local Git HTTP server (MVP).
 #[derive(Debug, Parser)]
@@ -133,6 +134,28 @@ pub enum Command {
 
     /// List repositories that currently exist under `--repos-dir`.
     List,
+
+    /// Users and service accounts (per ADR-0031).
+    #[command(subcommand)]
+    User(UserCommand),
+
+    /// Access tokens: what a user signs in with, for Git and for the API.
+    #[command(subcommand)]
+    Token(TokenCommand),
+
+    /// Teams: roles granted to several users at once.
+    #[command(subcommand)]
+    Team(TeamCommand),
+
+    /// Who may read, push to and manage a repository.
+    #[command(subcommand)]
+    Access(AccessCommand),
+
+    /// The newest entries of the audit log, newest first.
+    Audit {
+        #[arg(long, default_value_t = 100)]
+        limit: usize,
+    },
 
     /// V0 Credential Vault operations (per ADR-0021 + ADR-0022).
     #[command(subcommand)]

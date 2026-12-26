@@ -47,6 +47,26 @@ pub enum GitGitError {
     #[error("authentication required")]
     Unauthenticated,
 
+    /// The caller is known, and may not do this (HTTP 403).
+    #[error("forbidden: {0}")]
+    Forbidden(String),
+
+    /// The identity store cannot be read or written (HTTP 500).
+    #[error("identity store: {0}")]
+    Identity(String),
+
+    /// An identity request that can never be right (HTTP 400).
+    #[error("invalid identity request: {0}")]
+    IdentityInvalid(String),
+
+    /// A user, token, team or member that is not there (HTTP 404).
+    #[error("not found: {0}")]
+    IdentityNotFound(String),
+
+    /// The request clashes with what is already there (HTTP 409).
+    #[error("conflict: {0}")]
+    IdentityConflict(String),
+
     /// I/O error not covered by a more specific variant.
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),

@@ -20,7 +20,10 @@
 //! - `POST   /api/vault/keys/{key}/restore`      (body: `{target_version}`)
 //! - `DELETE /api/vault/keys/{key}`
 //!
-//! Every route except `GET /api/health` requires HTTP Basic auth,
+//! C0 adds users, tokens, teams, members, visibility and the audit log;
+//! those handlers live in `identity_api` (ADR-0031).
+//!
+//! Every route except `GET /api/health` requires a signed-in caller,
 //! enforced as axum middleware on the sub-router
 //! ([`build_api_router`]) rather than per-handler.
 //!
@@ -79,21 +82,23 @@
 use std::path::PathBuf;
 use std::process::Stdio;
 
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{Path, Query, RawPathParams, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
 use crate::config::{validate_repo_name, Config, WORKTREE_ROOT_ENV};
 use crate::error::{GitGitError, Result as CoreResult};
+use crate::identity::{Decision, Principal, Role, Scope};
 use crate::repo;
 use crate::repo::DiffTarget;
-use crate::server::auth::require_basic;
+use crate::server::access;
 use crate::server::http::AppState;
+use crate::server::identity_api;
 use crate::server::vault_versioned::{VaultVersionDiff, VaultVersionSummary};
 
 // ─── Response / request DTOs ──────────────────────────────────────────────
@@ -109,7 +114,8 @@ struct HealthResponse {
 #[derive(Debug, Serialize)]
 struct RepoSummaryDto {
     name: String,
-    /// Absolute on-disk path to `<name>.git/`.
+    /// Absolute on-disk path to `<name>.git/`. Empty unless the caller is
+    /// an administrator: the server's layout is nobody else's business.
     path: String,
     /// Symbolic HEAD target, e.g. `refs/heads/main`. `None` if the repo
     /// has a detached HEAD.
@@ -312,11 +318,16 @@ struct ApiErrorBody {
 /// Centralized so every handler returns errors the same way; the
 /// trade-off is a small allocation per error, which is acceptable for
 /// an admin-style API.
-fn api_error(err: GitGitError) -> Response {
+pub(crate) fn api_error(err: GitGitError) -> Response {
     let (status, code): (StatusCode, Option<&'static str>) = match &err {
         GitGitError::InvalidRepoName(_) => (StatusCode::BAD_REQUEST, Some("invalid_repo_name")),
         GitGitError::InvalidReposDir(_) => (StatusCode::NOT_FOUND, Some("repos_dir_missing")),
         GitGitError::Unauthenticated => (StatusCode::UNAUTHORIZED, Some("unauthenticated")),
+        GitGitError::Forbidden(_) => (StatusCode::FORBIDDEN, Some("forbidden")),
+        GitGitError::Identity(_) => (StatusCode::INTERNAL_SERVER_ERROR, Some("identity_store")),
+        GitGitError::IdentityInvalid(_) => (StatusCode::BAD_REQUEST, Some("bad_request")),
+        GitGitError::IdentityNotFound(_) => (StatusCode::NOT_FOUND, Some("not_found")),
+        GitGitError::IdentityConflict(_) => (StatusCode::CONFLICT, Some("conflict")),
         // `[FACT]` The working-tree endpoints have their own causes, and
         // each one deserves its own status: a server that was never told
         // where the checkouts live cannot serve them (501), a repository
@@ -349,10 +360,15 @@ fn api_error(err: GitGitError) -> Response {
         GitGitError::Vault(_) => (StatusCode::BAD_GATEWAY, Some("vault_error")),
         _ => (StatusCode::INTERNAL_SERVER_ERROR, None),
     };
-    let body = ApiErrorBody {
-        error: format!("{err}"),
-        code,
+    // The store error names files on the server, and it can happen before
+    // anybody is authenticated: the details go to the log only.
+    let error = if let GitGitError::Identity(_) = &err {
+        tracing::error!(error = %err, "identity store");
+        "the identity store is unavailable".to_string()
+    } else {
+        format!("{err}")
     };
+    let body = ApiErrorBody { error, code };
     (status, Json(body)).into_response()
 }
 
@@ -374,13 +390,25 @@ fn map_core<T>(r: CoreResult<T>) -> std::result::Result<T, Response> {
 /// extractor state to `()` — reaching `AppState` from a `from_fn`
 /// middleware requires `from_fn_with_state`.
 pub fn build_api_router(state: AppState) -> Router<AppState> {
-    let protected = Router::new()
-        .route("/repos", get(list_repos))
+    // Each group carries the layer that decides who gets in, for the same
+    // reason authentication is a layer: a route added to a group cannot
+    // forget the check.
+    let with_role = |routes: Router<AppState>, role: Role| {
+        routes.route_layer(middleware::from_fn_with_state(
+            (state.clone(), role),
+            require_repo_role,
+        ))
+    };
+    let code = Router::new()
         .route("/repos/:name", get(get_repo))
         .route("/repos/:name/refs", get(get_repo_refs))
-        .route("/repos/:name/log", get(get_repo_log))
+        .route("/repos/:name/log", get(get_repo_log));
+    // These read a checkout on the **server**, uncommitted changes
+    // included, which is more than having read access to the repository.
+    let worktree = Router::new()
         .route("/repos/:name/status", get(get_repo_status))
-        .route("/repos/:name/diff", get(get_repo_diff))
+        .route("/repos/:name/diff", get(get_repo_diff));
+    let admin = Router::new()
         .route("/vault/keys", get(list_vault_keys))
         .route(
             "/vault/keys/:key",
@@ -392,6 +420,20 @@ pub fn build_api_router(state: AppState) -> Router<AppState> {
         )
         .route("/vault/keys/:key/diff", get(get_vault_diff))
         .route("/vault/keys/:key/restore", post(post_vault_restore))
+        .route_layer(middleware::from_fn(require_vault_scope))
+        .merge(identity_api::admin_routes())
+        .route_layer(middleware::from_fn(require_admin));
+
+    let protected = Router::new()
+        .route("/repos", get(list_repos).post(identity_api::create_repo))
+        .merge(with_role(code, Role::Reporter))
+        .merge(with_role(
+            worktree.merge(identity_api::maintainer_routes()),
+            Role::Maintainer,
+        ))
+        .merge(with_role(identity_api::owner_routes(), Role::Owner))
+        .merge(identity_api::account_routes())
+        .merge(admin)
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_api_auth,
@@ -407,10 +449,17 @@ pub fn build_api_router(state: AppState) -> Router<AppState> {
 /// Returns 401 with a `WWW-Authenticate` challenge and the same JSON
 /// error envelope the handlers use, so a client sees one error shape on
 /// this surface rather than two.
-async fn require_api_auth(State(state): State<AppState>, request: Request, next: Next) -> Response {
-    let credential = state.admin.current();
-    if let Err(e) = require_basic(request.headers(), &credential) {
-        if let GitGitError::Unauthenticated = e {
+///
+/// Also checks that a token may use the API at all — reading needs
+/// `read_api`, anything else `api` — and hands the caller to the handlers
+/// as an [`Extension`].
+async fn require_api_auth(
+    State(state): State<AppState>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let who = match access::authenticate(&state, request.headers()) {
+        Ok(Principal::Anonymous) | Err(GitGitError::Unauthenticated) => {
             let mut resp = api_error(GitGitError::Unauthenticated);
             resp.headers_mut().insert(
                 axum::http::header::WWW_AUTHENTICATE,
@@ -418,9 +467,77 @@ async fn require_api_auth(State(state): State<AppState>, request: Request, next:
             );
             return resp;
         }
-        return api_error(e);
+        Ok(who) => who,
+        Err(e) => return api_error(e),
+    };
+    let needed = if request.method().is_safe() {
+        Scope::ReadApi
+    } else {
+        Scope::Api
+    };
+    if !who.has_scope(needed) {
+        return missing_scope(needed);
+    }
+    request.extensions_mut().insert(who);
+    next.run(request).await
+}
+
+fn missing_scope(needed: Scope) -> Response {
+    api_error(GitGitError::Forbidden(format!(
+        "this token needs the `{}` scope",
+        needed.as_str()
+    )))
+}
+
+async fn require_admin(
+    Extension(who): Extension<Principal>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if !who.is_admin() {
+        return api_error(GitGitError::Forbidden("administrators only".to_string()));
     }
     next.run(request).await
+}
+
+/// The vault answers a **read** with plaintext secrets, so `read_api` is
+/// not enough for it.
+async fn require_vault_scope(
+    Extension(who): Extension<Principal>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if !who.has_scope(Scope::Api) {
+        return missing_scope(Scope::Api);
+    }
+    next.run(request).await
+}
+
+/// Check the caller's role in the repository named by `:name`.
+async fn require_repo_role(
+    State((state, role)): State<(AppState, Role)>,
+    Extension(who): Extension<Principal>,
+    params: RawPathParams,
+    request: Request,
+    next: Next,
+) -> Response {
+    let raw = params.iter().find(|(k, _)| *k == "name").map(|(_, v)| v);
+    let name = match normalize_repo_name(raw.unwrap_or_default()) {
+        Ok(n) => n,
+        Err(resp) => return resp,
+    };
+    // The scope was checked by `require_api_auth`, for the method in use.
+    match access::decide(&state, &who, &name, role, Scope::ReadApi) {
+        Ok(Decision::Allow) => next.run(request).await,
+        Ok(Decision::Forbidden) => api_error(GitGitError::Forbidden(format!(
+            "this needs the {} role in `{name}`",
+            role.as_str()
+        ))),
+        Ok(Decision::Hidden | Decision::Authenticate) => api_error(GitGitError::IdentityNotFound(
+            format!("repository `{name}`"),
+        )),
+        Err(e) => api_error(e),
+    }
 }
 
 // ─── Handlers ─────────────────────────────────────────────────────────────
@@ -439,15 +556,42 @@ async fn health(State(state): State<AppState>) -> Response {
     Json(body).into_response()
 }
 
-async fn list_repos(State(state): State<AppState>) -> Response {
+async fn list_repos(
+    State(state): State<AppState>,
+    Extension(who): Extension<Principal>,
+) -> Response {
+    // The bootstrap administrator does not depend on the identity store.
+    let directory = match &who {
+        Principal::Root { .. } => None,
+        _ => match map_core(state.identity.load()) {
+            Ok(d) => Some(d),
+            Err(resp) => return resp,
+        },
+    };
     let names = match map_core(repo::list_repos(&state.config.repos_dir)) {
         Ok(n) => n,
         Err(resp) => return resp,
     };
     let mut out = Vec::with_capacity(names.len());
     for name in names {
+        let role = match &directory {
+            None => Some(Role::Owner),
+            Some(d) => d.effective_role(&who, &name),
+        };
+        let Some(role) = role else { continue };
         match summarize_repo(&state.config, &name).await {
-            Ok(s) => out.push(s),
+            Ok(mut s) => {
+                if !who.is_admin() {
+                    s.path.clear();
+                }
+                if role < Role::Reporter {
+                    // A guest knows it exists, not what is in it.
+                    s.head_ref = None;
+                    s.head_sha = None;
+                    s.ref_count = 0;
+                }
+                out.push(s);
+            }
             // A single broken repo should not poison the entire list.
             // Fall back to a partial summary; the detail endpoint will
             // surface the precise error.
@@ -457,7 +601,11 @@ async fn list_repos(State(state): State<AppState>) -> Response {
     Json(out).into_response()
 }
 
-async fn get_repo(State(state): State<AppState>, Path(name): Path<String>) -> Response {
+async fn get_repo(
+    State(state): State<AppState>,
+    Extension(who): Extension<Principal>,
+    Path(name): Path<String>,
+) -> Response {
     let name = match normalize_repo_name(&name) {
         Ok(n) => n,
         Err(resp) => return resp,
@@ -476,9 +624,14 @@ async fn get_repo(State(state): State<AppState>, Path(name): Path<String>) -> Re
     };
     let head_ref = read_head_target(&repo_path).await;
     let head_sha = read_head_sha(&repo_path).await;
+    let path = if who.is_admin() {
+        repo_path.display().to_string()
+    } else {
+        String::new()
+    };
     let body = RepoDetailDto {
         name,
-        path: repo_path.display().to_string(),
+        path,
         head_ref,
         head_sha,
         ref_count: refs.len() as u64,
@@ -829,7 +982,7 @@ async fn summarize_repo(config: &Config, name: &str) -> CoreResult<RepoSummaryDt
 /// Resolve a `<name>` from the URL to its canonical `<name>.git/`
 /// path on disk, with a 404 envelope on miss.
 #[allow(clippy::result_large_err)]
-fn resolve_repo(config: &Config, name: &str) -> std::result::Result<PathBuf, Response> {
+pub(crate) fn resolve_repo(config: &Config, name: &str) -> std::result::Result<PathBuf, Response> {
     let path = match config.repo_path(name) {
         Ok(p) => p,
         Err(e) => return Err(api_error(e)),
@@ -844,7 +997,7 @@ fn resolve_repo(config: &Config, name: &str) -> std::result::Result<PathBuf, Res
 /// Strip an optional `.git` suffix and validate. Bad names become
 /// 400 with `invalid_repo_name`.
 #[allow(clippy::result_large_err)]
-fn normalize_repo_name(raw: &str) -> std::result::Result<String, Response> {
+pub(crate) fn normalize_repo_name(raw: &str) -> std::result::Result<String, Response> {
     let stem = raw.strip_suffix(".git").unwrap_or(raw).to_string();
     if let Err(e) = validate_repo_name(&stem) {
         return Err(api_error(e));
@@ -1600,7 +1753,169 @@ mod tests {
         ("POST", "/api/vault/keys/openai/versions"),
         ("GET", "/api/vault/keys/openai/diff?base=1&head=2"),
         ("POST", "/api/vault/keys/openai/restore"),
+        ("POST", "/api/repos"),
+        ("GET", "/api/repos/alpha/members"),
+        ("PUT", "/api/repos/alpha/members/user/alice"),
+        ("DELETE", "/api/repos/alpha/members/user/alice"),
+        ("PUT", "/api/repos/alpha/visibility"),
+        ("GET", "/api/user"),
+        ("GET", "/api/users"),
+        ("PUT", "/api/users/alice"),
+        ("DELETE", "/api/users/alice"),
+        ("GET", "/api/users/alice/tokens"),
+        ("POST", "/api/users/alice/tokens"),
+        ("DELETE", "/api/users/alice/tokens/laptop"),
+        ("GET", "/api/teams"),
+        ("PUT", "/api/teams/core"),
+        ("DELETE", "/api/teams/core"),
+        ("PUT", "/api/teams/core/members/alice"),
+        ("DELETE", "/api/teams/core/members/alice"),
+        ("GET", "/api/audit"),
     ];
+
+    /// Send one JSON request with a credential; the status and the body.
+    async fn call(
+        app: &axum::Router,
+        (user, secret): (&str, &str),
+        method: &str,
+        uri: &str,
+        body: &str,
+    ) -> (u16, serde_json::Value) {
+        use base64::Engine;
+        let basic = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{secret}"));
+        let req = HttpRequest::builder()
+            .method(method)
+            .uri(uri)
+            .header("authorization", format!("Basic {basic}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        let status = resp.status().as_u16();
+        let bytes = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    const ROOT: (&str, &str) = ("admin", TEST_PASSWORD);
+
+    /// Create `user` over the API and return a token with these scopes.
+    async fn user_with_token(app: &axum::Router, user: &str, scopes: &str) -> String {
+        let uri = format!("/api/users/{user}");
+        assert_eq!(call(app, ROOT, "PUT", &uri, "{}").await.0, 204);
+        let body = format!(r#"{{"name":"t","scopes":{scopes}}}"#);
+        let (status, v) = call(app, ROOT, "POST", &format!("{uri}/tokens"), &body).await;
+        assert_eq!(status, 201, "{v}");
+        v["token"].as_str().unwrap().to_string()
+    }
+
+    /// The administrator's surface, asked for by an ordinary user whose
+    /// token is as wide as tokens get.
+    #[tokio::test]
+    async fn an_ordinary_user_reaches_neither_the_vault_nor_the_administration() {
+        let (state, _repos) = app_with_repo("nonadmin", "alpha").await;
+        let app = raw_router(state);
+        let t = user_with_token(&app, "alice", r#"["api"]"#).await;
+        let alice = ("alice", t.as_str());
+        for (method, uri) in PROTECTED_ROUTES {
+            let admin_only = uri.starts_with("/api/vault")
+                || uri.starts_with("/api/audit")
+                || uri.starts_with("/api/teams/")
+                || *uri == "/api/users/alice";
+            if admin_only {
+                let body = r#"{"value":"x","target_version":1}"#;
+                let (status, _) = call(&app, alice, method, uri, body).await;
+                assert_eq!(status, 403, "{method} {uri}");
+            } else if uri.starts_with("/api/repos/alpha") {
+                // A private repository she is not in: not there at all.
+                let (status, _) = call(&app, alice, method, uri, "{}").await;
+                assert_eq!(status, 404, "{method} {uri}");
+            }
+        }
+        let (status, repos) = call(&app, alice, "GET", "/api/repos", "").await;
+        assert_eq!((status, repos), (200, serde_json::json!([])));
+    }
+
+    #[tokio::test]
+    async fn a_creator_owns_the_repository_and_hands_out_roles() {
+        let (state, _repos) = app_with_repo("owner", "taken").await;
+        let app = raw_router(state);
+        let a = user_with_token(&app, "alice", r#"["api"]"#).await;
+        let b = user_with_token(&app, "bob", r#"["api"]"#).await;
+        let (alice, bob) = (("alice", a.as_str()), ("bob", b.as_str()));
+
+        // An existing repository cannot be taken over by "creating" it.
+        let create = |name: &str| format!(r#"{{"name":"{name}"}}"#);
+        let (status, _) = call(&app, alice, "POST", "/api/repos", &create("taken")).await;
+        assert_eq!(status, 409);
+        let (status, _) = call(&app, alice, "POST", "/api/repos", &create("mine")).await;
+        assert_eq!(status, 201);
+
+        let bob_uri = "/api/repos/mine/members/user/bob";
+        let role = |r: &str| format!(r#"{{"role":"{r}"}}"#);
+        assert_eq!(call(&app, bob, "GET", "/api/repos/mine", "").await.0, 404);
+        let put = call(&app, alice, "PUT", bob_uri, &role("reporter")).await;
+        assert_eq!(put.0, 204, "{}", put.1);
+        let (status, detail) = call(&app, bob, "GET", "/api/repos/mine", "").await;
+        assert_eq!(status, 200);
+        assert_eq!(detail["path"], "", "the server's paths are not for users");
+        // A reporter manages nobody, and a maintainer makes no owners.
+        let promote = call(&app, bob, "PUT", bob_uri, &role("owner")).await;
+        assert_eq!(promote.0, 403);
+        call(&app, alice, "PUT", bob_uri, &role("maintainer")).await;
+        let promote = call(&app, bob, "PUT", bob_uri, &role("owner")).await;
+        assert_eq!(promote.0, 403);
+        let body = r#"{"visibility":"public"}"#;
+        let uri = "/api/repos/mine/visibility";
+        assert_eq!(call(&app, bob, "PUT", uri, body).await.0, 403);
+        assert_eq!(call(&app, alice, "PUT", uri, body).await.0, 204);
+
+        let (_, log) = call(&app, ROOT, "GET", "/api/audit?limit=1", "").await;
+        assert_eq!(log[0]["action"], "repo.visibility");
+        assert_eq!(log[0]["actor"], "alice");
+    }
+
+    #[tokio::test]
+    async fn a_token_cannot_mint_a_wider_one_or_one_for_somebody_else() {
+        let (state, _repos) = app_with_repo("mint", "alpha").await;
+        let app = raw_router(state);
+        let a = user_with_token(&app, "alice", r#"["api"]"#).await;
+        user_with_token(&app, "bob", r#"["api"]"#).await;
+        let alice = ("alice", a.as_str());
+        let body = |s: &str| format!(r#"{{"name":"new","scopes":["{s}"]}}"#);
+        let own = "/api/users/alice/tokens";
+        let wider = call(&app, alice, "POST", own, &body("write_repository")).await;
+        assert_eq!(wider.0, 403);
+        let other = call(&app, alice, "POST", "/api/users/bob/tokens", &body("api")).await;
+        assert_eq!(other.0, 403);
+        assert_eq!(
+            call(&app, alice, "POST", own, &body("read_api")).await.0,
+            201
+        );
+        // The listing names the tokens and never their digests.
+        let (_, listed) = call(&app, alice, "GET", own, "").await;
+        assert_eq!(listed.as_array().unwrap().len(), 2);
+        assert!(listed[0].get("sha256").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_read_only_token_changes_nothing_and_never_opens_the_vault() {
+        let (state, _repos) = app_with_repo("readonly", "alpha").await;
+        let app = raw_router(state);
+        let t = user_with_token(&app, "ops", r#"["read_api"]"#).await;
+        let made = call(&app, ROOT, "PUT", "/api/users/ops", r#"{"admin":true}"#).await;
+        assert_eq!(made.0, 204);
+        let ops = ("ops", t.as_str());
+        assert_eq!(call(&app, ops, "GET", "/api/audit", "").await.0, 200);
+        assert_eq!(call(&app, ops, "PUT", "/api/teams/core", "").await.0, 403);
+        assert_eq!(call(&app, ops, "GET", "/api/vault/keys", "").await.0, 403);
+        // A Git token is not an API token.
+        let g = user_with_token(&app, "ci", r#"["write_repository"]"#).await;
+        let ci = ("ci", g.as_str());
+        assert_eq!(call(&app, ci, "GET", "/api/repos", "").await.0, 403);
+    }
 
     #[tokio::test]
     async fn every_api_route_except_health_requires_authentication() {

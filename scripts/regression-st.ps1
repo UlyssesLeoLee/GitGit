@@ -207,7 +207,13 @@ $milestones = @(
     # Unauthorized / authentication required; and its first alternative
     # matched only a Fail() message, which goes to stderr -- a stream
     # this tier never reads. The new phrase states the push's exit code.
-    @{ Name='negative_auth_push_rejected';   Pattern='unauthenticated push failed \(exit=\d+' }
+    @{ Name='negative_auth_push_rejected';   Pattern='unauthenticated push failed \(exit=\d+' },
+    # ADR-0031: a repository is private until its owner says otherwise,
+    # and a token stops working on a RUNNING server when it is revoked.
+    @{ Name='private_clone_rejected';        Pattern='anonymous clone of the private repository failed' },
+    @{ Name='public_clone_allowed';          Pattern='anonymous clone of the public repository succeeded' },
+    @{ Name='token_push_allowed';            Pattern='push with the token succeeded' },
+    @{ Name='revoked_token_push_rejected';   Pattern='push with the revoked token failed' }
 )
 
 # The `build` milestone is conditional on the tier actually building. With

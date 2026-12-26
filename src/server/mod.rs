@@ -1,8 +1,10 @@
 //! HTTP server for the `gitgit` MVP.
 
+pub mod access;
 pub mod api;
 pub mod auth;
 pub mod http;
+mod identity_api;
 pub mod smart;
 pub mod subprocess;
 pub mod vault;

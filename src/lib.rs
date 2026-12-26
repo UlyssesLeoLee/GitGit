@@ -19,6 +19,7 @@ pub mod cloud;
 pub mod config;
 pub mod error;
 pub mod git;
+pub mod identity;
 pub mod objectstore;
 pub mod remote;
 pub mod repo;

@@ -230,6 +230,22 @@ gitgit gitai review              # AI 代码评审
 gitgit gitremote add <name> <url>
 ```
 
+用户与权限（C0，设计见 [ADR-0031](docs/adr/0031-identity-and-permission-model.md)）：
+
+```bash
+gitgit user add alice
+gitgit access grant demo alice developer      # guest / reporter / developer / maintainer / owner
+gitgit token create alice laptop --scopes write_repository   # 只显示一次
+gitgit token revoke alice laptop              # 对运行中的服务器立即生效
+gitgit access visibility demo public          # private（默认）/ internal / public
+gitgit audit --limit 20
+```
+
+克隆时用户名填 `alice`，密码填令牌。
+
+> **不兼容变更（2026-12-26）**：仓库默认**私有**，匿名 `clone` / `fetch` 会被拒。
+> 要恢复匿名读取，对该仓库执行 `gitgit access visibility <repo> public`。
+
 顶层参数：`--bind`（默认 `127.0.0.1:8080`，仅本机；需要局域网访问时显式传 `--bind 0.0.0.0:8080`）、`--repos-dir`、`--vault-file-root`。
 
 ### HTTP API
@@ -239,7 +255,15 @@ gitgit gitremote add <name> <url>
 | 方法 | 路径 |
 | --- | --- |
 | GET | `/api/health` |
-| GET | `/api/repos` · `/api/repos/:name` · `/api/repos/:name/refs` · `/api/repos/:name/log` |
+| GET / POST | `/api/repos`（POST 建仓，创建者成为 owner） |
+| GET | `/api/repos/:name` · `/api/repos/:name/refs` · `/api/repos/:name/log` |
+| GET | `/api/repos/:name/members` |
+| PUT / DELETE | `/api/repos/:name/members/{user,team}/:subject` |
+| PUT | `/api/repos/:name/visibility` |
+| GET | `/api/user` · `/api/users` · `/api/teams` · `/api/audit`（仅管理员） |
+| PUT / DELETE | `/api/users/:user` · `/api/teams/:team` · `/api/teams/:team/members/:user`（仅管理员） |
+| GET / POST | `/api/users/:user/tokens` |
+| DELETE | `/api/users/:user/tokens/:token` |
 | GET | `/api/vault/keys` |
 | GET / DELETE | `/api/vault/keys/:key` |
 | GET / POST | `/api/vault/keys/:key/versions` |
@@ -247,7 +271,8 @@ gitgit gitremote add <name> <url>
 | POST | `/api/vault/keys/:key/restore` |
 
 Git 自身的 smart-HTTP 路由由 `src/server/http.rs` 的 `build_router()` 提供。
-`/api/*` 自 2026-10-05 起强制 HTTP Basic 鉴权（`GET /api/health` 除外），
+`/api/*` 自 2026-10-05 起强制鉴权（`GET /api/health` 除外）：引导管理员的密码，
+或用户的访问令牌（Basic 或 Bearer）。`/api/vault/*` 只对管理员开放。引导管理员的
 凭据来源见 [P0 一节](#p0--http-api-鉴权已关闭)。
 
 ### 桌面端
