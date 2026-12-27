@@ -333,7 +333,7 @@ async fn read_refs(repo: &PathBuf) -> std::io::Result<Vec<RefEntry>> {
     let mut cmd = Command::new("git");
     cmd.arg("show-ref");
     cmd.arg("--dereference");
-    cmd.current_dir(repo);
+    gitgit::server::subprocess::at_repo(&mut cmd, repo);
     cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
@@ -378,7 +378,7 @@ async fn read_log(repo: &PathBuf, limit: usize) -> std::io::Result<Vec<CommitEnt
     cmd.arg("--date=iso-strict");
     cmd.arg("-n");
     cmd.arg(limit.to_string());
-    cmd.current_dir(repo);
+    gitgit::server::subprocess::at_repo(&mut cmd, repo);
     cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());

@@ -1100,7 +1100,7 @@ async fn run_git(
 ) -> std::result::Result<std::process::Output, Response> {
     let mut cmd = Command::new("git");
     cmd.args(args);
-    cmd.current_dir(repo);
+    crate::server::subprocess::at_repo(&mut cmd, repo);
     cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
