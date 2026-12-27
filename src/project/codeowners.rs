@@ -116,6 +116,8 @@ impl CodeOwners {
     }
 
     /// The entries that own `paths`: per section and path, the last match.
+    /// A path that an exclusion matches has no owner in that section, and a
+    /// later entry does not bring it back, as in GitLab.
     pub fn owning(&self, paths: &[String], directory: &Directory, repo: &str) -> Vec<Owned> {
         let mut out: Vec<Owned> = Vec::new();
         for section in &self.sections {
