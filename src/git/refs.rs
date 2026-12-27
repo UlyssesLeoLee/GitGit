@@ -224,11 +224,10 @@ impl Refs {
             self.walk_refs(&refs_root, &refs_root, &mut out)?;
         }
         // A loose ref wins over a packed one with the same name ✓.
-        for (name, id) in self.packed_refs()? {
-            if !out.iter().any(|(existing, _)| *existing == name) {
-                out.push((name, id));
-            }
-        }
+        let loose: std::collections::HashSet<String> =
+            out.iter().map(|(name, _)| name.clone()).collect();
+        let packed = self.packed_refs()?;
+        out.extend(packed.into_iter().filter(|(name, _)| !loose.contains(name)));
         Ok(out)
     }
 

@@ -331,6 +331,31 @@ impl BranchRule<'_> {
     pub fn needs_code_owner(&self) -> bool {
         self.rules.iter().any(|r| r.code_owner_approval)
     }
+
+    /// One rule for `pattern` that decides as these do together. `None` if
+    /// there are none.
+    pub fn combined(&self, pattern: &str) -> Option<ProtectedBranch> {
+        let union = |pick: fn(&ProtectedBranch) -> &Allowed| Allowed {
+            role: self.rules.iter().filter_map(|r| pick(r).role).min(),
+            users: self
+                .rules
+                .iter()
+                .flat_map(|r| pick(r).users.clone())
+                .collect(),
+            teams: self
+                .rules
+                .iter()
+                .flat_map(|r| pick(r).teams.clone())
+                .collect(),
+        };
+        self.is_protected().then(|| ProtectedBranch {
+            pattern: pattern.to_string(),
+            push: union(|r| &r.push),
+            merge: union(|r| &r.merge),
+            allow_force_push: self.may_force_push(),
+            code_owner_approval: self.needs_code_owner(),
+        })
+    }
 }
 
 impl Settings {
@@ -591,6 +616,23 @@ mod tests {
         let s = Settings::for_new_repo("main");
         assert_eq!(s.branch("MAIN").is_protected(), FOLDS_CASE);
         assert!(s.branch("main").is_protected());
+    }
+
+    #[test]
+    fn several_rules_combine_into_one_that_decides_the_same() {
+        let mut s = Settings::for_new_repo("main");
+        assert_eq!(s.branch("trunk").combined("trunk"), None);
+        let mut wide = s.protected_branches[0].clone();
+        wide.pattern = "ma*".into();
+        wide.push.role = None;
+        wide.push.users.insert("dev".into());
+        wide.code_owner_approval = true;
+        s.protected_branches.push(wide);
+        let one = s.branch("main").combined("trunk").unwrap();
+        assert_eq!(one.pattern, "trunk");
+        assert_eq!(one.push.role, Some(Role::Maintainer));
+        assert!(one.push.users.contains("dev"));
+        assert!(one.code_owner_approval && !one.allow_force_push);
     }
 
     #[test]

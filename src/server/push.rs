@@ -17,6 +17,7 @@ use crate::git::receive_pack;
 use crate::identity::Principal;
 use crate::project::git::{Git, ZERO_ID};
 use crate::project::push::{read_commands, Commands, Gate};
+use crate::project::rules::Settings;
 use crate::server::http::AppState;
 
 /// The directory of one push. Removed when the last user of it is done.
@@ -177,6 +178,9 @@ fn check(
     let changes = changes.join(" ");
     let reason = match verdict {
         Ok(()) => {
+            if let Some(branch) = gate.first_default(&commands.updates)? {
+                adopt_default(state, who, repo, &git, &branch)?;
+            }
             // A push that cannot be recorded is not accepted.
             state.identity.audit(
                 who.name(),
@@ -199,6 +203,35 @@ fn check(
         &format!("{changes} {reason}"),
     )?;
     Ok(Some(report(&commands, &reason)))
+}
+
+/// Make `branch` the default branch, under the protection the one that was
+/// never pushed has. The protection comes first, so that the branch is at no
+/// moment the default and open.
+fn adopt_default(
+    state: &AppState,
+    who: &Principal,
+    repo: &str,
+    git: &Git,
+    branch: &str,
+) -> Result<()> {
+    let store = &state.projects.store;
+    let settings = store.settings(repo)?;
+    let was = git.default_branch()?;
+    let missing = |s: &Settings| {
+        let rule = s.branch(was.as_deref()?).combined(branch)?;
+        (!s.branch(branch).is_protected()).then_some(rule)
+    };
+    if missing(&settings).is_some() {
+        let what = format!("protected the new default branch {branch}");
+        store.update_settings(&state.identity, who.name(), repo, None, &what, |s| {
+            let rule = missing(s);
+            s.protected_branches.extend(rule);
+            Ok(())
+        })?;
+    }
+    git.run(&["symbolic-ref", "HEAD", &format!("refs/heads/{branch}")])?;
+    Ok(())
 }
 
 fn report(commands: &Commands, reason: &str) -> Vec<u8> {

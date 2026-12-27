@@ -1,5 +1,6 @@
 import { useState, type FormEvent, type ReactNode } from 'react';
-import { listRepos } from '@/api/repos';
+import { ApiError } from '@/api/errors';
+import { whoami } from '@/api/identity';
 import { useTranslate } from '@/i18n/runtime';
 import { useCredentialsStore } from '@/stores/credentials';
 import { Avatar } from './Avatar';
@@ -10,7 +11,7 @@ interface LoginGateProps {
 }
 
 /**
- * Gate the whole console behind the admin credential.
+ * Gate the whole console behind a credential.
  *
  * `[FACT]` `/api/*` has required HTTP Basic auth since 2026-10-05
  * (`src/server/api.rs` → `build_api_router`). This component exists
@@ -18,7 +19,7 @@ interface LoginGateProps {
  * (`api/client.ts` + `api/repos.ts` + `api/vault.ts`), so without a way
  * to present a credential every screen would sit at a 401.
  *
- * `[FACT]` The probe request is `GET /api/repos`, not `/api/health`.
+ * `[FACT]` The probe request is `GET /api/user`, not `/api/health`.
  * `/api/health` is deliberately outside the auth layer — it is a
  * liveness probe — so it answers 200 to any caller and would report a
  * wrong password as a successful sign-in. Probing with an endpoint that
@@ -34,7 +35,7 @@ export function LoginGate({ children }: LoginGateProps) {
   const [user, setUser] = useState('');
   const [password, setPassword] = useState('');
   const [checking, setChecking] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<'refused' | 'unreachable' | null>(null);
 
   if (credential) {
     return (
@@ -48,27 +49,21 @@ export function LoginGate({ children }: LoginGateProps) {
   async function onSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     setChecking(true);
-    setFailed(false);
+    setFailed(null);
     // Store first: the axios request interceptor reads the credential
     // from here on every request, so the probe carries it.
     signIn({ user, password });
     try {
-      await listRepos();
+      await whoami();
       // Success — the gate re-renders the app on the next paint because
       // `credential` is now set. The password is not kept in component
       // state beyond the store, and neither is written anywhere durable.
       setPassword('');
-    } catch {
-      // The response interceptor already called `signOut` on a 401, so
-      // the store is already clean; the explicit call is belt-and-braces
-      // for the other failures. Every failure mode ends the same way —
-      // stay on the form and say so — so they are deliberately not
-      // branched apart: distinguishing "wrong password" from "server
-      // down" here would need a second message the gate cannot yet
-      // justify, because a network error is indistinguishable from a
-      // wrong password until the server is known to be up.
+    } catch (e) {
+      // A slow or stopped server says nothing about the password.
+      const refused = e instanceof ApiError && e.isUnauthenticated;
       signOut();
-      setFailed(true);
+      setFailed(refused ? 'refused' : 'unreachable');
     } finally {
       setChecking(false);
     }
@@ -119,7 +114,7 @@ export function LoginGate({ children }: LoginGateProps) {
 
         {failed ? (
           <p role="alert" className="text-sm font-bold text-rose-700 dark:text-rose-300">
-            {t('login.failed')}
+            {t(failed === 'refused' ? 'login.failed' : 'login.unreachable')}
           </p>
         ) : null}
 

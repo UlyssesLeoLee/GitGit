@@ -628,8 +628,10 @@ async fn get_repo(
         Ok(l) => l,
         Err(resp) => return resp,
     };
-    let head_ref = read_head_target(&repo_path).await;
-    let head_sha = read_head_sha(&repo_path).await;
+    let (head_ref, head_sha) = match read_head(&crate::git::refs::Refs::open(&repo_path)) {
+        Ok(head) => head,
+        Err(e) => return api_error(e),
+    };
     let path = if who.is_admin() {
         repo_path.display().to_string()
     } else {
@@ -973,16 +975,21 @@ async fn post_vault_restore(
 
 async fn summarize_repo(config: &Config, name: &str) -> CoreResult<RepoSummaryDto> {
     let path = config.repo_path(name)?;
-    let refs = run_show_ref(&path).await.unwrap_or_default();
-    let head_ref = read_head_target(&path).await;
-    let head_sha = read_head_sha(&path).await;
-    Ok(RepoSummaryDto {
-        name: name.to_string(),
-        path: path.display().to_string(),
-        head_ref,
-        head_sha,
-        ref_count: refs.len() as u64,
-    })
+    let name = name.to_string();
+    let read = move || {
+        let refs = crate::git::refs::Refs::open(&path);
+        let (head_ref, head_sha) = read_head(&refs)?;
+        Ok(RepoSummaryDto {
+            name,
+            path: path.display().to_string(),
+            head_ref,
+            head_sha,
+            ref_count: refs.all_refs()?.len() as u64,
+        })
+    };
+    tokio::task::spawn_blocking(read)
+        .await
+        .map_err(|e| GitGitError::Http(format!("summary: {e}")))?
 }
 
 /// Resolve a `<name>` from the URL to its canonical `<name>.git/`
@@ -1013,7 +1020,7 @@ pub(crate) fn normalize_repo_name(raw: &str) -> std::result::Result<String, Resp
 
 /// `git show-ref` → list of `RefDto`. Captures stdout, splits lines.
 #[allow(clippy::result_large_err)]
-async fn run_show_ref(repo: &PathBuf) -> std::result::Result<Vec<RefDto>, Response> {
+async fn run_show_ref(repo: &std::path::Path) -> std::result::Result<Vec<RefDto>, Response> {
     let output = run_git(repo, &["show-ref"], "git show-ref", Some(1)).await?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let mut refs = Vec::new();
@@ -1031,7 +1038,7 @@ async fn run_show_ref(repo: &PathBuf) -> std::result::Result<Vec<RefDto>, Respon
 
 /// `git log --oneline -n <limit>` → list of `LogDto`.
 #[allow(clippy::result_large_err)]
-async fn run_log(repo: &PathBuf, limit: u32) -> std::result::Result<Vec<LogDto>, Response> {
+async fn run_log(repo: &std::path::Path, limit: u32) -> std::result::Result<Vec<LogDto>, Response> {
     let limit_str = limit.to_string();
     let output = run_git(
         repo,
@@ -1060,47 +1067,17 @@ async fn run_log(repo: &PathBuf, limit: u32) -> std::result::Result<Vec<LogDto>,
     Ok(log)
 }
 
-/// `git symbolic-ref HEAD` → e.g. `refs/heads/main`. `None` if the
-/// repo has a detached HEAD (the git CLI prints to stderr in that
-/// case, which we treat as "no symbolic ref").
-async fn read_head_target(repo: &PathBuf) -> Option<String> {
-    let output = Command::new("git")
-        .args(["symbolic-ref", "HEAD"])
-        .current_dir(repo)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .await
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let s = String::from_utf8_lossy(&output.stdout);
-    Some(s.trim().to_string())
-}
-
-/// `git rev-parse HEAD` → current commit SHA. `None` on unborn HEAD.
-async fn read_head_sha(repo: &PathBuf) -> Option<String> {
-    let output = Command::new("git")
-        .args(["rev-parse", "HEAD"])
-        .current_dir(repo)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .await
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let s = String::from_utf8_lossy(&output.stdout);
-    let t = s.trim();
-    if t.is_empty() {
-        None
-    } else {
-        Some(t.to_string())
-    }
+/// The branch `HEAD` names, and the commit it is at. Read from the files:
+/// a git process per value and repository made the list take seconds.
+fn read_head(refs: &crate::git::refs::Refs) -> CoreResult<(Option<String>, Option<String>)> {
+    use crate::git::refs::Target;
+    Ok(match refs.read_head()? {
+        Target::Symbolic(name) => {
+            let sha = refs.resolve(&name)?;
+            (Some(name), sha)
+        }
+        Target::Direct(id) => (None, (!id.is_empty()).then_some(id)),
+    })
 }
 
 /// Spawn `git <args>` against `repo`. On non-zero exit, return an
@@ -1116,14 +1093,14 @@ async fn read_head_sha(repo: &PathBuf) -> Option<String> {
 /// bare repository.
 #[allow(clippy::result_large_err)]
 async fn run_git(
-    repo: &PathBuf,
+    repo: &std::path::Path,
     args: &[&str],
     label: &str,
     accept_empty_code: Option<i32>,
 ) -> std::result::Result<std::process::Output, Response> {
     let mut cmd = Command::new("git");
     cmd.args(args);
-    cmd.current_dir(repo);
+    crate::server::subprocess::at_repo(&mut cmd, repo);
     cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());

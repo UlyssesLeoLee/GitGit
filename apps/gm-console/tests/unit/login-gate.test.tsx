@@ -125,7 +125,7 @@ describe('LoginGate', () => {
 
     expect(await screen.findByText('console content')).toBeInTheDocument();
     expect(seen).toHaveLength(1);
-    expect(seen[0]?.url).toContain('/repos');
+    expect(seen[0]?.url).toBe('/user');
     expect(seen[0]?.url).not.toContain('/health');
     expect(seen[0]?.authorization).toBe(toBasicAuthHeader({ user: 'admin', password: 's3cret' }));
   });
@@ -145,6 +145,19 @@ describe('LoginGate', () => {
     // A refused credential must not be left held, or every later request
     // would repeat the 401 with no way back to the form.
     expect(useCredentialsStore.getState().credential).toBeNull();
+  });
+
+  it('does not blame the password when the server fails', async () => {
+    const user = userEvent.setup();
+    const { adapter } = recordingAdapter(502, 'bad gateway');
+    configureClient({ adapter });
+    renderGate();
+
+    await user.type(screen.getByLabelText(MESSAGES.en.login.user), 'admin');
+    await user.type(screen.getByLabelText(MESSAGES.en.login.password), 's3cret');
+    await user.click(screen.getByRole('button', { name: MESSAGES.en.login.submit }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(MESSAGES.en.login.unreachable);
   });
 
   it('drops the credential when any later request comes back 401', async () => {

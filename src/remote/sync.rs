@@ -76,7 +76,7 @@ impl SyncOutcome {
 async fn git(repo: &Path, args: &[&str]) -> Result<(i32, String, String)> {
     let mut cmd = Command::new("git");
     cmd.args(args);
-    cmd.current_dir(repo);
+    crate::server::subprocess::at_repo(&mut cmd, repo);
     #[cfg(windows)]
     {
         // Without this, Windows pops a console window per invocation.
