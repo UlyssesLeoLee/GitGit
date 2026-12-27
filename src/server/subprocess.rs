@@ -14,10 +14,20 @@ use tokio::process::{Child, Command};
 use crate::error::{GitGitError, Result};
 
 /// `git init --bare` against the given target path.
+///
+/// The first branch is always `main`. Without that it is whatever the git
+/// of this machine is set to, often `master`, and the protection a new
+/// repository starts with would be on a branch nobody pushes.
 pub async fn git_init_bare(path: &Path) -> Result<()> {
     run_capture(
         "git",
-        &["init", "--bare", &path.display().to_string()],
+        &[
+            "-c",
+            "init.defaultBranch=main",
+            "init",
+            "--bare",
+            &path.display().to_string(),
+        ],
         None,
     )
     .await?;
@@ -224,7 +234,8 @@ mod tests {
         let target = unique_temp("init-bare").join("foo.git");
         git_init_bare(&target).await.unwrap();
         // Bare repo signature: HEAD + objects/ + refs/.
-        assert!(target.join("HEAD").is_file(), "HEAD missing");
+        let head = std::fs::read_to_string(target.join("HEAD")).unwrap();
+        assert_eq!(head.trim(), "ref: refs/heads/main");
         assert!(target.join("objects").is_dir());
         assert!(target.join("refs").is_dir());
     }

@@ -22,23 +22,28 @@ export const server = writable<ServerStatus>({
 
 export const serverBusy = writable<boolean>(false);
 
+/** The address to start on. Shared, so that every start button uses what
+ *  the user typed on the overview page. */
+export const serverBind = writable<string>('127.0.0.1:38080');
+
 export const isEmbedded = derived(server, ($s) => $s.running);
 
 export async function refreshServerStatus(): Promise<void> {
   try {
     const next = await tauri.serverStatus();
-    server.set(next);
+    // A start or stop that is under way sets the newer state itself.
+    if (!get(serverBusy)) server.set(next);
   } catch (_err) {
     // The mock handlers intentionally fail in dev when no Rust
     // backend is wired up; the UI can continue without crashing.
   }
 }
 
-export async function startServer(bind?: string): Promise<void> {
+export async function startServer(bind: string = get(serverBind)): Promise<void> {
   if (get(server).running) return;
   serverBusy.set(true);
   try {
-    const next = await tauri.startServer(bind ?? null);
+    const next = await tauri.startServer(bind);
     server.set(next);
   } finally {
     serverBusy.set(false);

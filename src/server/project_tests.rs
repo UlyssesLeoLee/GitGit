@@ -71,9 +71,6 @@ impl Server {
         let vault = Arc::new(super::vault::FileVault::new(&config.vault_file_root));
         let state = AppState::new(config, vault).with_receive_pack(mode);
         state.admin.rotate_password(ROOT_PASSWORD);
-        let bare = Git::open(&state.config.repo_path(REPO).unwrap()).unwrap();
-        bare.run(&["symbolic-ref", "HEAD", "refs/heads/main"])
-            .unwrap();
         state.identity.register_repo("t", REPO, None).unwrap();
         state.projects.store.register(REPO, Some("main")).unwrap();
         for (name, role) in [
@@ -248,6 +245,73 @@ fn role(role: Option<&str>) -> Value {
 }
 
 const BOTH: [ProtocolMode; 2] = [ProtocolMode::Git, ProtocolMode::Ours];
+
+/// The git address of a repository for `user`; created over the API, as
+/// `admin`, if it is not there.
+async fn new_repo(s: &Server, name: &str, user: &str) -> String {
+    if !s.state.config.repo_path(name).unwrap().exists() {
+        let basic =
+            base64::engine::general_purpose::STANDARD.encode(format!("admin:{ROOT_PASSWORD}"));
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/repos")
+            .header("authorization", format!("Basic {basic}"))
+            .header("content-type", "application/json")
+            .body(Body::from(json!({ "name": name }).to_string()))
+            .unwrap();
+        let resp = build_router(s.state.clone()).oneshot(req).await.unwrap();
+        assert_eq!(resp.status().as_u16(), 201);
+        let root = crate::identity::Principal::Root {
+            name: "admin".into(),
+        };
+        for (who, role) in [("dev", Role::Developer), ("max", Role::Maintainer)] {
+            let id = &s.state.identity;
+            id.set_member(&root, name, SubjectKind::User, who, Some(role))
+                .unwrap();
+        }
+    }
+    format!(
+        "http://{user}:{}@127.0.0.1:{}/repos/{name}.git",
+        s.token(user),
+        s.port
+    )
+}
+
+async fn push_to(s: &Server, name: &str, user: &str, spec: &str) -> (bool, String) {
+    let url = new_repo(s, name, user).await;
+    let (work, spec) = (s.work.clone(), spec.to_string());
+    tokio::task::spawn_blocking(move || git_in(&work, &["push", &url, &spec]))
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_branch_of_a_new_repository_is_protected_whatever_its_name() {
+    for mode in BOTH {
+        let s = Server::start(mode).await;
+        for (name, branch) in [("usual", "main"), ("other", "trunk")] {
+            // A developer's own branch does not become the default one.
+            let (ok, out) = push_to(&s, name, "dev", "main:wip").await;
+            assert!(ok, "{out}");
+            let (ok, out) = push_to(&s, name, "max", &format!("main:{branch}")).await;
+            assert!(ok, "{out}");
+            let git = Git::open(&s.state.config.repo_path(name).unwrap()).unwrap();
+            assert_eq!(git.default_branch().unwrap().as_deref(), Some(branch));
+
+            s.commit(name, &[("n.txt", name)]);
+            let (ok, out) = push_to(&s, name, "dev", &format!("main:{branch}")).await;
+            assert!(!ok && out.contains("protected branch"), "{out}");
+            let (ok, out) = push_to(&s, name, "dev", "main:wip").await;
+            assert!(ok, "{out}");
+            // Later branches change nothing.
+            let (ok, out) = push_to(&s, name, "max", "main:later").await;
+            assert!(ok, "{out}");
+            assert_eq!(git.default_branch().unwrap().as_deref(), Some(branch));
+            let settings = s.state.projects.store.settings(name).unwrap();
+            assert!(!settings.branch("later").is_protected());
+        }
+    }
+}
 
 // ─── C1 ───────────────────────────────────────────────────────────────────
 

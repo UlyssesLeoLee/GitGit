@@ -36,7 +36,7 @@ import ServerStatusBar from '../../src/lib/components/ServerStatusBar.svelte';
 import Router from '../../src/lib/components/Router.svelte';
 import { theme, setTheme } from '../../src/lib/stores/theme';
 import { toasts, clearToasts, pushToast } from '../../src/lib/stores/toasts';
-import { server, serverBusy } from '../../src/lib/stores/server';
+import { server, serverBind, serverBusy } from '../../src/lib/stores/server';
 import { tFor, locale } from '../../src/lib/i18n';
 import type { RouteMap } from '../../src/lib/router';
 import type { ServerStatus } from '../../src/lib/api/types';
@@ -562,6 +562,31 @@ describe('component / ServerStatusBar', () => {
       tFor(get(locale), 'dashboard.running')
     );
     expect(screen.getByTestId('stop-server')).toBeTruthy();
+  });
+
+  it('starts on the address typed on the overview page, and says why it cannot', async () => {
+    server.set(STOPPED);
+    clearToasts();
+    serverBind.set('127.0.0.1:8080');
+    let args: unknown;
+    window.__TAURI_INTERNALS__ = {
+      invoke: (_cmd: string, sent?: Record<string, unknown>) => {
+        args = sent;
+        return Promise.reject({ kind: 'BindFailed', message: 'in use', source: null });
+      },
+    };
+    try {
+      render(ServerStatusBar);
+      await fireEvent.click(screen.getByTestId('start-server'));
+      await waitFor(() => expect(get(toasts)).toHaveLength(1));
+      expect(args).toEqual({ bind: '127.0.0.1:8080' });
+      expect(get(toasts)[0]?.kind).toBe('error');
+      expect(get(server).running).toBe(false);
+    } finally {
+      serverBind.set('127.0.0.1:38080');
+      clearToasts();
+      installMock();
+    }
   });
 
   it('stops a running server and flips the control back', async () => {

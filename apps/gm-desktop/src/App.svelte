@@ -51,6 +51,12 @@
     '*': { component: NotFound },
   };
 
+  // The uptime counts on, and a server that ended by itself shows as stopped.
+  $effect(() => {
+    const timer = setInterval(() => void refreshServerStatus(), 1000);
+    return () => clearInterval(timer);
+  });
+
   let booted = $state(false);
   let bootError = $state<string | null>(null);
 

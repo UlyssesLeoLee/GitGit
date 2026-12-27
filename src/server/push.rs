@@ -177,6 +177,9 @@ fn check(
     let changes = changes.join(" ");
     let reason = match verdict {
         Ok(()) => {
+            if let Some(branch) = gate.first_default(&commands.updates)? {
+                adopt_default(state, who, repo, &git, &branch)?;
+            }
             // A push that cannot be recorded is not accepted.
             state.identity.audit(
                 who.name(),
@@ -199,6 +202,39 @@ fn check(
         &format!("{changes} {reason}"),
     )?;
     Ok(Some(report(&commands, &reason)))
+}
+
+/// Make `branch` the default branch, under the protection the one that was
+/// never pushed has. The protection comes first, so that the branch is at no
+/// moment the default and open.
+fn adopt_default(
+    state: &AppState,
+    who: &Principal,
+    repo: &str,
+    git: &Git,
+    branch: &str,
+) -> Result<()> {
+    let store = &state.projects.store;
+    let settings = store.settings(repo)?;
+    let was = git.default_branch()?;
+    let rule = settings
+        .protected_branches
+        .iter()
+        .find(|r| Some(&r.pattern) == was.as_ref())
+        .filter(|_| !settings.branch(branch).is_protected());
+    if let Some(rule) = rule {
+        let mut rule = rule.clone();
+        rule.pattern = branch.to_string();
+        let what = format!("protected the new default branch {branch}");
+        store.update_settings(&state.identity, who.name(), repo, None, &what, |s| {
+            if !s.branch(branch).is_protected() {
+                s.protected_branches.push(rule);
+            }
+            Ok(())
+        })?;
+    }
+    git.run(&["symbolic-ref", "HEAD", &format!("refs/heads/{branch}")])?;
+    Ok(())
 }
 
 fn report(commands: &Commands, reason: &str) -> Vec<u8> {
