@@ -4,7 +4,7 @@
 use std::io::Read;
 
 use crate::error::{GitGitError, Result};
-use crate::identity::{Directory, Principal};
+use crate::identity::{Directory, Principal, Role};
 
 use super::codeowners::CodeOwners;
 use super::git::{is_oid, split_nul, Git, ZERO_ID};
@@ -246,6 +246,32 @@ impl Gate<'_> {
             )));
         }
         Ok(())
+    }
+
+    /// The branch that becomes the default one with this push: `HEAD` names
+    /// a branch that was never pushed, and a maintainer pushes another.
+    /// Not for a developer's push, which would then lock them out of a
+    /// branch of their own.
+    pub fn first_default(&self, updates: &[RefUpdate]) -> Result<Option<String>> {
+        let pushed: Vec<&str> = updates
+            .iter()
+            .filter(|u| u.new.is_some())
+            .filter_map(|u| u.name.strip_prefix("refs/heads/"))
+            .collect();
+        let Some(first) = pushed.first() else {
+            return Ok(None);
+        };
+        let role = self.directory.effective_role(self.who, self.repo);
+        if !role.is_some_and(|r| r >= Role::Maintainer) {
+            return Ok(None);
+        }
+        if let Some(default) = self.git.default_branch()? {
+            if pushed.contains(&default.as_str()) || self.git.branch(&default)?.is_some() {
+                return Ok(None);
+            }
+        }
+        let usual = ["main", "master"].into_iter().find(|b| pushed.contains(b));
+        Ok(Some(usual.unwrap_or(first).to_string()))
     }
 
     /// Whether [`Self::check_contents`] would look at anything.

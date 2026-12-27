@@ -13,11 +13,30 @@ use tokio::process::{Child, Command};
 
 use crate::error::{GitGitError, Result};
 
+/// Run `cmd` in `repo`. A bare repository is named, not left for git to find:
+/// with `safe.bareRepository=explicit` git refuses one it finds by itself.
+pub fn at_repo(cmd: &mut Command, repo: &Path) {
+    cmd.current_dir(repo);
+    if repo.join("HEAD").is_file() && repo.join("objects").is_dir() {
+        cmd.env("GIT_DIR", ".");
+    }
+}
+
 /// `git init --bare` against the given target path.
+///
+/// The first branch is always `main`. Without that it is whatever the git
+/// of this machine is set to, often `master`, and the protection a new
+/// repository starts with would be on a branch nobody pushes.
 pub async fn git_init_bare(path: &Path) -> Result<()> {
     run_capture(
         "git",
-        &["init", "--bare", &path.display().to_string()],
+        &[
+            "-c",
+            "init.defaultBranch=main",
+            "init",
+            "--bare",
+            &path.display().to_string(),
+        ],
         None,
     )
     .await?;
@@ -224,9 +243,25 @@ mod tests {
         let target = unique_temp("init-bare").join("foo.git");
         git_init_bare(&target).await.unwrap();
         // Bare repo signature: HEAD + objects/ + refs/.
-        assert!(target.join("HEAD").is_file(), "HEAD missing");
+        let head = std::fs::read_to_string(target.join("HEAD")).unwrap();
+        assert_eq!(head.trim(), "ref: refs/heads/main");
         assert!(target.join("objects").is_dir());
         assert!(target.join("refs").is_dir());
+    }
+
+    #[tokio::test]
+    async fn a_bare_repository_opens_where_git_must_be_told_about_it() {
+        let target = unique_temp("explicit-bare").join("foo.git");
+        git_init_bare(&target).await.unwrap();
+        let mut cmd = Command::new("git");
+        cmd.args(["rev-parse", "--is-bare-repository"])
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "safe.bareRepository")
+            .env("GIT_CONFIG_VALUE_0", "explicit");
+        at_repo(&mut cmd, &target);
+        let out = cmd.output().await.unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "true", "{err}");
     }
 
     #[tokio::test]

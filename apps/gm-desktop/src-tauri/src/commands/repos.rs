@@ -329,11 +329,11 @@ fn dir_size_bytes(path: &Path) -> std::io::Result<u64> {
     Ok(total)
 }
 
-async fn read_refs(repo: &PathBuf) -> std::io::Result<Vec<RefEntry>> {
+async fn read_refs(repo: &Path) -> std::io::Result<Vec<RefEntry>> {
     let mut cmd = Command::new("git");
     cmd.arg("show-ref");
     cmd.arg("--dereference");
-    cmd.current_dir(repo);
+    gitgit::server::subprocess::at_repo(&mut cmd, repo);
     cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
@@ -369,7 +369,7 @@ async fn read_refs(repo: &PathBuf) -> std::io::Result<Vec<RefEntry>> {
     Ok(entries)
 }
 
-async fn read_log(repo: &PathBuf, limit: usize) -> std::io::Result<Vec<CommitEntry>> {
+async fn read_log(repo: &Path, limit: usize) -> std::io::Result<Vec<CommitEntry>> {
     let fmt = "%H%x1f%h%x1f%an%x1f%ae%x1f%ad%x1f%s";
     let mut cmd = Command::new("git");
     cmd.arg("log");
@@ -378,7 +378,7 @@ async fn read_log(repo: &PathBuf, limit: usize) -> std::io::Result<Vec<CommitEnt
     cmd.arg("--date=iso-strict");
     cmd.arg("-n");
     cmd.arg(limit.to_string());
-    cmd.current_dir(repo);
+    gitgit::server::subprocess::at_repo(&mut cmd, repo);
     cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());

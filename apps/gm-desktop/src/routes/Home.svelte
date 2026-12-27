@@ -7,7 +7,7 @@
 -->
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { server, serverBusy, startServer, stopServer, refreshServerStatus } from '$lib/stores/server';
+  import { server, serverBind, serverBusy, startServer, stopServer, refreshServerStatus } from '$lib/stores/server';
   import * as tauri from '$lib/api/tauri';
   import { t, locale } from '$lib/i18n';
   import { formatUptime } from '$lib/utils/format';
@@ -15,14 +15,12 @@
   import { friendlyError } from '$lib/utils/errors';
   import { catalog } from '$lib/i18n';
 
-  let bind = $state('127.0.0.1:38080');
   let logs = $state<string[]>([]);
   let logLimit = $state<number>(200);
   let refreshing = $state<boolean>(false);
 
   onMount(async () => {
     await refreshLogs();
-    // Poll the status every 2s when the page is mounted.
     refreshServerStatus();
   });
 
@@ -49,7 +47,7 @@
 
   async function onStart(): Promise<void> {
     try {
-      await startServer(bind);
+      await startServer();
       pushToast('success', t('dashboard.running'));
       await refreshLogs();
     } catch (e) {
@@ -86,7 +84,7 @@
         id="bind-input"
         class="input"
         type="text"
-        bind:value={bind}
+        bind:value={$serverBind}
         disabled={$server.running}
         data-testid="bind-input"
       />
