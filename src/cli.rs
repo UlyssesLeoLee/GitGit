@@ -5,7 +5,12 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 
 use crate::cloud::DiskKind;
-use crate::config::{VaultBackend, DEFAULT_BIND, DEFAULT_REPOS_DIR, DEFAULT_VAULT_FILE_ROOT};
+use crate::config::{
+    VaultBackend, DEFAULT_BIND, DEFAULT_MAX_PUSH_SIZE_MB, DEFAULT_REPOS_DIR,
+    DEFAULT_VAULT_FILE_ROOT,
+};
+use crate::identity::command::{AccessCommand, TeamCommand, TokenCommand, UserCommand};
+use crate::project::command::ProtectCommand;
 
 /// `gitgit` — a tiny local Git HTTP server (MVP).
 #[derive(Debug, Parser)]
@@ -51,6 +56,11 @@ pub struct Cli {
     /// names this flag and the environment variable.
     #[arg(long, global = true, value_name = "DIR")]
     pub worktree_root: Option<PathBuf>,
+
+    /// The largest push `serve` accepts, in MiB; 0 is no limit. A push is
+    /// stored on disk to be checked before the repository sees it.
+    #[arg(long, global = true, value_name = "MB", default_value_t = DEFAULT_MAX_PUSH_SIZE_MB)]
+    pub max_push_size_mb: u64,
 
     /// Which credential-vault backend to use: `file` (default) or `s3`.
     ///
@@ -133,6 +143,32 @@ pub enum Command {
 
     /// List repositories that currently exist under `--repos-dir`.
     List,
+
+    /// Users and service accounts (per ADR-0031).
+    #[command(subcommand)]
+    User(UserCommand),
+
+    /// Access tokens: what a user signs in with, for Git and for the API.
+    #[command(subcommand)]
+    Token(TokenCommand),
+
+    /// Teams: roles granted to several users at once.
+    #[command(subcommand)]
+    Team(TeamCommand),
+
+    /// Who may read, push to and manage a repository.
+    #[command(subcommand)]
+    Access(AccessCommand),
+
+    /// Which branches and tags are protected, and from whom (per ADR-0032).
+    #[command(subcommand)]
+    Protect(ProtectCommand),
+
+    /// The newest entries of the audit log, newest first.
+    Audit {
+        #[arg(long, default_value_t = 100)]
+        limit: usize,
+    },
 
     /// V0 Credential Vault operations (per ADR-0021 + ADR-0022).
     #[command(subcommand)]

@@ -52,10 +52,7 @@ export function VaultKeyDetail() {
   return (
     <section aria-labelledby="vault-key-title" className="space-y-6">
       <header className="flex flex-wrap items-center gap-3">
-        <h1
-          id="vault-key-title"
-          className="truncate font-mono text-2xl font-semibold tracking-tight"
-        >
+        <h1 id="vault-key-title" className="comic-name min-w-0 break-words pl-1">
           {decoded}
         </h1>
         <div className="ml-auto flex flex-wrap gap-2">
@@ -87,11 +84,11 @@ export function VaultKeyDetail() {
 
       <article className="card space-y-3 p-4" aria-label={t('vault.currentValue')}>
         <header className="flex items-center justify-between gap-3">
-          <h2 className="text-sm font-semibold">{t('vault.currentValue')}</h2>
+          <h2 className="caption">{t('vault.currentValue')}</h2>
           <div className="flex items-center gap-2">
             <button
               type="button"
-              className="btn-ghost"
+              className="btn-secondary"
               onClick={() => setShowValue((v) => !v)}
               aria-pressed={showValue}
             >
@@ -107,16 +104,16 @@ export function VaultKeyDetail() {
           </div>
         </header>
         {d.value == null ? (
-          <EmptyState title={t('vault.notFound')} description="" icon="?" />
+          <EmptyState title={t('vault.notFound')} description="" />
         ) : (
-          <pre className="overflow-x-auto rounded bg-slate-100 p-3 font-mono text-xs dark:bg-slate-800">
+          <pre className="overflow-x-auto ink rounded-lg bg-slate-100 p-3 font-mono text-xs dark:bg-slate-800">
             {showValue ? d.value : '•'.repeat(Math.min(d.value.length, 32))}
           </pre>
         )}
       </article>
 
       <article className="card overflow-x-auto p-4" aria-label={t('vault.timeline')}>
-        <h2 className="mb-3 text-sm font-semibold">{t('vault.timeline')}</h2>
+        <h2 className="caption mb-3">{t('vault.timeline')}</h2>
         {v.versions.length === 0 ? (
           <p className="text-xs text-slate-500">{t('vault.noVersions')}</p>
         ) : (

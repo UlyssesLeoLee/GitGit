@@ -4,7 +4,10 @@
 //!   * `GET  /info/refs?service=git-upload-pack`    — advertise refs (read)
 //!   * `GET  /info/refs?service=git-receive-pack`   — advertise refs (write)
 //!   * `POST /git-upload-pack`                      — fetch / clone body
-//!   * `POST /git-receive-pack`                     — push body (auth required)
+//!   * `POST /git-receive-pack`                     — push body
+//!
+//! Every one of them is authorised first, by `authorize_git` (ADR-0031): a
+//! fetch needs to be allowed to read the repository and a push to write it.
 //!
 //! Repos are addressed by the first URL segment after the leading slash.
 //! e.g. `/repos/demo.git/info/refs?service=git-upload-pack`.
@@ -25,7 +28,11 @@ use url::form_urlencoded;
 
 use crate::config::Config;
 use crate::error::GitGitError;
-use crate::server::auth::{require_basic, AdminCredentialStore};
+use crate::identity::{Decision, IdentityStore, Principal, Role, Scope};
+use crate::project::service::Projects;
+use crate::project::ProjectStore;
+use crate::server::access;
+use crate::server::auth::AdminCredentialStore;
 use crate::server::smart::announce_frame;
 use crate::server::subprocess::{await_success, git_stateless_rpc};
 use crate::server::vault_versioned::VersionedVault;
@@ -103,6 +110,10 @@ pub struct AppState {
     /// vault read. See [`crate::server::auth`] for the resolution order
     /// and for why it is cached.
     pub admin: Arc<AdminCredentialStore>,
+    /// Users, tokens, teams and per-repository roles (ADR-0031).
+    pub identity: IdentityStore,
+    /// Branch rules and merge requests (ADR-0032).
+    pub projects: Projects,
     /// Which upload-pack answers a fetch ✓ — git's binary ✓ or this
     /// repository's own ✓.
     ///
@@ -136,7 +147,14 @@ impl AppState {
         vault: Arc<dyn VersionedVault>,
         admin: Arc<AdminCredentialStore>,
     ) -> Self {
+        let identity = IdentityStore::for_repos_dir(&config.repos_dir);
         Self {
+            projects: Projects {
+                store: ProjectStore::for_repos_dir(&config.repos_dir),
+                identity: identity.clone(),
+                root_name: admin.current().user.clone(),
+            },
+            identity,
             config: Arc::new(config),
             vault,
             admin,
@@ -216,6 +234,50 @@ fn unauthorized() -> Response<Body> {
     resp
 }
 
+/// Authenticate the caller and check they may read (`git-upload-pack`) or
+/// write (`git-receive-pack`) this repository.
+///
+/// Runs **before** the repository is looked up, so an anonymous caller gets
+/// the same 401 for one that is private and one that is not there.
+#[allow(clippy::result_large_err)]
+fn authorize_git(
+    state: &AppState,
+    headers: &header::HeaderMap,
+    name: &str,
+    service: &str,
+) -> Result<Principal, Response<Body>> {
+    let answer = |e| match e {
+        GitGitError::Unauthenticated => unauthorized(),
+        // The error names files on the server, and nobody has been
+        // authenticated yet: the details go to the log only.
+        other => {
+            tracing::error!(error = %other, "cannot decide access");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the identity store is unavailable",
+            )
+                .into_response()
+        }
+    };
+    let (role, scope) = if service == "git-receive-pack" {
+        (Role::Developer, Scope::WriteRepository)
+    } else {
+        (Role::Reporter, Scope::ReadRepository)
+    };
+    let who = access::authenticate(state, headers).map_err(answer)?;
+    let repo = name.strip_suffix(".git").unwrap_or(name);
+    match access::decide(state, &who, repo, role, scope).map_err(answer)? {
+        Decision::Allow => Ok(who),
+        Decision::Authenticate => Err(unauthorized()),
+        Decision::Hidden => Err(not_found(name)),
+        Decision::Forbidden => Err((
+            StatusCode::FORBIDDEN,
+            format!("`{}` may not do this in {name}", who.name()),
+        )
+            .into_response()),
+    }
+}
+
 /// Dispatch a request that arrived at `/repos/<name>.git/<endpoint>`.
 ///
 /// `key` is the wildcard path after `/repos/`, e.g. `demo.git/info/refs`
@@ -251,9 +313,15 @@ async fn handle_repo_any(
                 },
                 None => return bad_request("missing service query parameter".to_string()),
             };
+            if let Err(resp) = authorize_git(&state, request.headers(), name, &service) {
+                return resp;
+            }
             serve_info_refs(&state, name, &service).await
         }
         ("POST", "git-upload-pack") => {
+            if let Err(resp) = authorize_git(&state, request.headers(), name, "git-upload-pack") {
+                return resp;
+            }
             serve_rpc(
                 &state,
                 name,
@@ -264,12 +332,20 @@ async fn handle_repo_any(
             .await
         }
         ("POST", "git-receive-pack") => {
-            if let Err(e) = require_basic(request.headers(), &state.admin.current()) {
-                return match e {
-                    GitGitError::Unauthenticated => unauthorized(),
-                    other => internal_error(other),
-                };
-            }
+            let who = match authorize_git(&state, request.headers(), name, "git-receive-pack") {
+                Ok(who) => who,
+                Err(resp) => return resp,
+            };
+            let path = match resolve_repo(&state, name) {
+                Ok(path) => path,
+                Err(resp) => return resp,
+            };
+            let repo = name.strip_suffix(".git").unwrap_or(name);
+            let request = match crate::server::push::admit(&state, &who, repo, &path, request).await
+            {
+                Ok(request) => request,
+                Err(resp) => return resp,
+            };
             serve_rpc(
                 &state,
                 name,
@@ -734,6 +810,7 @@ mod tests {
         let req = HttpRequest::builder()
             .method("GET")
             .uri("/repos/demo2.git/info/refs?service=git-upload-pack")
+            .header(header::AUTHORIZATION, auth_header("admin", TEST_PASSWORD))
             .body(Body::empty())
             .unwrap();
         let resp = app.oneshot(req).await.unwrap();
@@ -858,6 +935,87 @@ mod tests {
         );
     }
 
+    /// Send one Git request and return its status.
+    async fn git_status(app: &Router, method: &str, uri: &str, auth: Option<(&str, &str)>) -> u16 {
+        let mut req = HttpRequest::builder().method(method).uri(uri);
+        if let Some((user, secret)) = auth {
+            req = req.header(header::AUTHORIZATION, auth_header(user, secret));
+        }
+        let req = req.body(Body::empty()).unwrap();
+        app.clone().oneshot(req).await.unwrap().status().as_u16()
+    }
+
+    const FETCH: &str = "/repos/demo.git/info/refs?service=git-upload-pack";
+    const PUSH: &str = "/repos/demo.git/info/refs?service=git-receive-pack";
+
+    #[tokio::test]
+    async fn an_anonymous_caller_cannot_tell_a_private_repository_from_a_missing_one() {
+        let (state, _repos) = app_with_repo("anon", "demo").await;
+        let app = build_router(state);
+        for uri in [FETCH, "/repos/ghost.git/info/refs?service=git-upload-pack"] {
+            assert_eq!(git_status(&app, "GET", uri, None).await, 401, "{uri}");
+        }
+        let body = "/repos/demo.git/git-upload-pack";
+        assert_eq!(git_status(&app, "POST", body, None).await, 401);
+    }
+
+    #[tokio::test]
+    async fn roles_visibility_and_revocation_apply_to_the_next_git_request() {
+        use crate::identity::{SubjectKind, UserKind, Visibility};
+        let (state, _repos) = app_with_repo("roles", "demo").await;
+        let ids = state.identity.clone();
+        ids.add_user("t", "admin", "alice", UserKind::Human, false)
+            .unwrap();
+        let token = ids
+            .issue_token("t", "alice", "git", [Scope::WriteRepository].into(), None)
+            .unwrap();
+        let root = Principal::Root {
+            name: "admin".into(),
+        };
+        let grant = |role| {
+            ids.set_member(&root, "demo", SubjectKind::User, "alice", role)
+                .unwrap()
+        };
+        let app = build_router(state);
+        let alice = Some(("alice", token.secret.as_str()));
+
+        // Not a member: the repository does not exist for her.
+        assert_eq!(git_status(&app, "GET", FETCH, alice).await, 404);
+        grant(Some(Role::Reporter));
+        assert_eq!(git_status(&app, "GET", FETCH, alice).await, 200);
+        assert_eq!(git_status(&app, "GET", PUSH, alice).await, 403);
+        grant(Some(Role::Developer));
+        assert_eq!(git_status(&app, "GET", PUSH, alice).await, 200);
+        grant(None);
+        assert_eq!(git_status(&app, "GET", PUSH, alice).await, 404);
+
+        // Public opens reads to everyone and writes to nobody.
+        ids.set_visibility("t", "demo", Visibility::Public).unwrap();
+        assert_eq!(git_status(&app, "GET", FETCH, None).await, 200);
+        assert_eq!(git_status(&app, "GET", PUSH, None).await, 401);
+        assert_eq!(git_status(&app, "GET", PUSH, alice).await, 403);
+
+        // A revoked token is refused even where anonymous is welcome.
+        ids.revoke_token("t", "alice", "git").unwrap();
+        assert_eq!(git_status(&app, "GET", FETCH, alice).await, 401);
+    }
+
+    #[tokio::test]
+    async fn a_damaged_identity_store_opens_nothing_and_the_administrator_still_gets_in() {
+        let (state, repos) = app_with_repo("damaged", "demo").await;
+        std::fs::create_dir_all(repos.join(".gitgit")).unwrap();
+        std::fs::write(repos.join(".gitgit/identity.json"), "{ nope").unwrap();
+        let app = build_router(state);
+        let req = HttpRequest::builder().uri(FETCH).body(Body::empty());
+        let resp = app.clone().oneshot(req.unwrap()).await.unwrap();
+        assert_eq!(resp.status(), AxStatusCode::INTERNAL_SERVER_ERROR);
+        let body = to_bytes(resp.into_body(), 4096).await.unwrap();
+        let text = String::from_utf8_lossy(&body);
+        assert!(!text.contains("identity.json"), "leaks a path: {text}");
+        let root = Some(("admin", TEST_PASSWORD));
+        assert_eq!(git_status(&app, "GET", FETCH, root).await, 200);
+    }
+
     #[tokio::test]
     async fn info_refs_happy_path_returns_advertisement() {
         // End-to-end: a real bare repo, real `git upload-pack
@@ -868,6 +1026,7 @@ mod tests {
         let req = HttpRequest::builder()
             .method("GET")
             .uri("/repos/demo.git/info/refs?service=git-upload-pack")
+            .header(header::AUTHORIZATION, auth_header("admin", TEST_PASSWORD))
             .body(Body::empty())
             .unwrap();
         let resp = app.oneshot(req).await.unwrap();
@@ -911,6 +1070,7 @@ mod tests {
         let req = HttpRequest::builder()
             .method("GET")
             .uri("/repos/demo.git/info/refs?service=git-receive-pack")
+            .header(header::AUTHORIZATION, auth_header("admin", TEST_PASSWORD))
             .body(Body::empty())
             .unwrap();
         let resp = app.oneshot(req).await.unwrap();
@@ -945,6 +1105,7 @@ mod tests {
         let req = HttpRequest::builder()
             .method("GET")
             .uri("/repos/demo.git/info/refs?service=git-receive-pack")
+            .header(header::AUTHORIZATION, auth_header("admin", TEST_PASSWORD))
             .body(Body::empty())
             .unwrap();
         let resp = app.oneshot(req).await.unwrap();
@@ -985,6 +1146,7 @@ mod tests {
         let req = HttpRequest::builder()
             .method("POST")
             .uri("/repos/demo.git/git-upload-pack")
+            .header(header::AUTHORIZATION, auth_header("admin", TEST_PASSWORD))
             .body(Body::from(body))
             .unwrap();
         let resp = app.oneshot(req).await.unwrap();
@@ -1107,6 +1269,7 @@ mod tests {
         let req = HttpRequest::builder()
             .method("POST")
             .uri("/repos/demo.git/git-upload-pack")
+            .header(header::AUTHORIZATION, auth_header("admin", TEST_PASSWORD))
             .body(Body::from("not a pkt-line at all"))
             .unwrap();
         let resp = app.oneshot(req).await.unwrap();

@@ -2,15 +2,60 @@
 @tailwind components;
 @tailwind utilities;
 
+@font-face {
+  font-family: 'Bangers';
+  font-style: normal;
+  font-weight: 400 900;
+  font-display: swap;
+  src: url('./assets/fonts/bangers-latin-400-normal.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+2013-2014, U+2018-201D, U+2026;
+}
+
+/*
+ * Cel shading: flat colours, hard edges between light and shade, one ink
+ * line around everything, and shadows without blur. Shades are written as
+ * gradients whose stops coincide.
+ */
 @layer base {
   :root {
-    color-scheme: light dark;
+    color-scheme: light;
+    --ink: #14112b;
+    --page: #cfe3ff;
+    --dots: #a9caf8;
+    --panel: #ffffff;
+    --panel-shade: #edf2ff;
+    --rim: rgb(255 255 255 / 0.9);
+    --title: #ffd21f;
+  }
+  .dark {
+    color-scheme: dark;
+    --ink: #05040f;
+    --page: #1a1540;
+    --dots: #2a2362;
+    --panel: #2c2663;
+    --panel-shade: #262058;
+    --rim: rgb(255 255 255 / 0.13);
   }
   html {
     -webkit-text-size-adjust: 100%;
   }
   body {
     @apply font-sans antialiased;
+    background-color: var(--page);
+  }
+  /* Halftone: the dots grow towards the bottom right, as on cheap paper. */
+  body::before {
+    content: '';
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background: radial-gradient(circle, var(--dots) 32%, transparent 34%) 0 0 / 14px 14px;
+    -webkit-mask-image: linear-gradient(135deg, transparent 25%, #000);
+    mask-image: linear-gradient(135deg, transparent 25%, #000);
+  }
+  h1 {
+    @apply comic-title;
   }
   code,
   pre,
@@ -20,42 +65,296 @@
   }
   /* Visible focus ring for keyboard nav */
   :focus-visible {
-    @apply outline-none ring-2 ring-brand-500 ring-offset-2 ring-offset-white dark:ring-offset-slate-950;
+    @apply outline-none ring-4 ring-brand-500/70 dark:ring-hero-yellow/80;
+  }
+  input[type='checkbox'],
+  input[type='radio'] {
+    accent-color: theme('colors.brand.600');
+    width: 1.1rem;
+    height: 1.1rem;
+    flex-shrink: 0;
   }
 }
 
 @layer components {
+  .ink {
+    border: 2.5px solid var(--ink);
+  }
+
+  /* Yellow lettering with an ink outline, for the title of a page. */
+  .comic-title {
+    @apply font-comic text-3xl font-black tracking-wider;
+    color: var(--title);
+    -webkit-text-stroke: 7px var(--ink);
+    paint-order: stroke fill;
+    text-shadow: 3px 4px 0 var(--ink);
+    line-height: 1.35;
+  }
+  /* The same for a name, in a face that keeps upper and lower case. */
+  .comic-name {
+    @apply font-sans tracking-normal;
+    -webkit-text-stroke-width: 6px;
+  }
+
   .btn {
-    @apply inline-flex items-center justify-center gap-2 rounded-md px-4 py-2 text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-50;
+    @apply ink inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-bold;
+    --lit: #ffffff;
+    --base: #f3f6ff;
+    --shade: #cfd9f5;
+    color: #14112b;
+    border-radius: 11px 14px 10px 15px;
+    background: linear-gradient(
+      176deg,
+      var(--lit) 0 32%,
+      var(--base) 32% 74%,
+      var(--shade) 74% 100%
+    );
+    box-shadow: 3px 3px 0 var(--ink);
+    transition:
+      transform 0.1s,
+      box-shadow 0.1s;
+  }
+  .btn:hover:not(:disabled) {
+    transform: translate(-1px, -2px);
+    box-shadow: 4px 5px 0 var(--ink);
+  }
+  .btn:active:not(:disabled) {
+    transform: translate(3px, 3px);
+    box-shadow: 0 0 0 var(--ink);
+  }
+  .btn:disabled {
+    @apply cursor-not-allowed;
+    filter: grayscale(0.85);
+    opacity: 0.6;
+    box-shadow: none;
   }
   .btn-primary {
-    @apply btn bg-brand-600 text-white hover:bg-brand-700 active:bg-brand-800;
+    @apply btn;
+    --lit: #ffe873;
+    --base: #ffd21f;
+    --shade: #f5a800;
   }
   .btn-secondary {
-    @apply btn border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800;
+    @apply btn;
+  }
+  .btn-merge {
+    @apply btn;
+    --lit: #7df0ae;
+    --base: #35d680;
+    --shade: #14a85a;
   }
   .btn-danger {
-    @apply btn bg-rose-600 text-white hover:bg-rose-700 active:bg-rose-800;
+    @apply btn;
+    --lit: #ff8d7d;
+    --base: #ff6a58;
+    --shade: #e8402f;
   }
+
   .input {
-    @apply block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm shadow-sm placeholder:text-slate-400 focus:border-brand-500 focus:ring-1 focus:ring-brand-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100;
+    @apply ink block w-full bg-white px-3 py-2 text-sm placeholder:text-slate-500 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-400;
+    border-radius: 9px 12px 9px 11px;
+    box-shadow: inset 3px 3px 0 rgb(20 17 43 / 0.12);
   }
+  .input:focus {
+    box-shadow:
+      inset 3px 3px 0 rgb(20 17 43 / 0.12),
+      0 0 0 3px theme('colors.hero.yellow');
+  }
+
   .card {
-    @apply rounded-lg border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900;
+    border: 3px solid var(--ink);
+    border-radius: 14px 18px 13px 19px;
+    background: linear-gradient(
+      160deg,
+      var(--panel) 0 calc(100% - 26px),
+      var(--panel-shade) calc(100% - 26px)
+    );
+    box-shadow:
+      inset 2px 2px 0 var(--rim),
+      5px 5px 0 var(--ink);
   }
+  a.card {
+    transition:
+      transform 0.12s,
+      box-shadow 0.12s;
+  }
+  a.card:hover {
+    transform: translate(-2px, -3px);
+    box-shadow:
+      inset 2px 2px 0 var(--rim),
+      7px 8px 0 var(--ink);
+  }
+  /* Rows inside a card; the ends follow its corners. */
+  .rows > * {
+    @apply border-t-2 border-slate-200 px-4 py-3 first:border-t-0 dark:border-slate-700;
+  }
+  .rows > *:hover {
+    background: rgb(255 210 31 / 0.14);
+  }
+
+  /* The narrator's box, for the title of a panel. */
+  .caption {
+    @apply ink inline-block bg-hero-yellow px-3 py-1 text-sm font-black text-ink;
+    border-radius: 3px;
+    transform: rotate(-1.2deg);
+    box-shadow: 2px 2px 0 var(--ink);
+  }
+
   .badge {
-    @apply inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium;
+    @apply inline-flex shrink-0 items-center whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-bold text-ink;
+    border: 2px solid var(--ink);
   }
   .badge-neutral {
-    @apply badge bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300;
+    @apply badge bg-slate-100;
   }
   .badge-success {
-    @apply badge bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300;
+    @apply badge bg-[#6ce8a2];
+  }
+  .badge-info {
+    @apply badge bg-[#9cc4ff];
   }
   .badge-warning {
-    @apply badge bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300;
+    @apply badge bg-hero-yellow;
   }
   .badge-danger {
-    @apply badge bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300;
+    @apply badge bg-[#ff9a8c];
+  }
+
+  .tabs {
+    @apply flex flex-wrap gap-1;
+    border-bottom: 3px solid var(--ink);
+  }
+  .tab {
+    @apply -mb-[3px] px-4 py-2 text-sm font-bold text-slate-700 dark:text-slate-200;
+    border: 3px solid transparent;
+    border-radius: 12px 14px 0 0;
+  }
+  .tab:hover {
+    background: rgb(255 255 255 / 0.35);
+  }
+  .dark .tab:hover {
+    background: rgb(255 255 255 / 0.1);
+  }
+  .tab[aria-selected='true'],
+  .tab[aria-pressed='true'] {
+    border-color: var(--ink) var(--ink) var(--panel);
+    background: var(--panel);
+    @apply text-ink dark:text-white;
+  }
+
+  /* Somebody speaking; the tail points at the avatar on the left. */
+  .bubble {
+    @apply ink relative px-4 py-2;
+    border-radius: 18px 22px 18px 20px;
+    background: var(--panel);
+  }
+  .bubble::before,
+  .bubble::after {
+    content: '';
+    position: absolute;
+    top: 13px;
+    width: 0;
+    height: 0;
+    border-style: solid;
+    border-color: transparent;
+  }
+  .bubble::before {
+    left: -17px;
+    border-width: 0 17px 13px 0;
+    border-right-color: var(--ink);
+  }
+  .bubble::after {
+    left: -9px;
+    top: 15.5px;
+    border-width: 0 11px 7px 0;
+    border-right-color: var(--panel);
+  }
+
+  /* A sound effect. The outer shape is the ink line of the inner one. */
+  .burst {
+    --star: polygon(
+      50% 0,
+      59% 17%,
+      75% 6%,
+      76% 24%,
+      97% 22%,
+      86% 39%,
+      100% 52%,
+      84% 62%,
+      92% 81%,
+      73% 79%,
+      67% 98%,
+      52% 84%,
+      36% 100%,
+      30% 80%,
+      9% 84%,
+      17% 64%,
+      0 52%,
+      15% 39%,
+      4% 20%,
+      25% 23%,
+      30% 4%,
+      42% 17%
+    );
+    position: relative;
+    display: inline-grid;
+    place-items: center;
+    padding: 1.6rem 2.1rem;
+    isolation: isolate;
+    transform: rotate(-7deg);
+    filter: drop-shadow(4px 4px 0 var(--ink));
+  }
+  .burst::before,
+  .burst::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: var(--ink);
+    clip-path: var(--star);
+  }
+  .burst::after {
+    inset: 6px;
+    background: radial-gradient(circle, #ffe873 0 42%, #ffb800 42% 68%, #ff6a3d 68%);
+  }
+
+  /* Rays behind the sign-in form. */
+  .sunburst {
+    background: repeating-conic-gradient(from 0deg at 28% 58%, #ffd21f 0 9deg, #ffb800 9deg 18deg);
+  }
+  .dark .sunburst {
+    background: repeating-conic-gradient(from 0deg at 28% 58%, #2b2470 0 9deg, #1f1a55 9deg 18deg);
+  }
+
+  .sidebar {
+    background: linear-gradient(112deg, #3a62f2 0 56%, #2b50e0 56%);
+    border-right: 3px solid var(--ink);
+  }
+  .dark .sidebar {
+    background: linear-gradient(112deg, #2f2a72 0 56%, #27225f 56%);
+  }
+  .nav-link {
+    @apply flex items-center gap-3 px-3 py-2 text-sm font-bold text-white;
+    border: 2.5px solid transparent;
+    border-radius: 10px 13px 10px 12px;
+  }
+  .nav-link:hover {
+    background: rgb(255 255 255 / 0.16);
+  }
+  .nav-link[aria-current='page'] {
+    @apply text-ink;
+    border-color: var(--ink);
+    background: linear-gradient(176deg, #ffe873 0 34%, #ffd21f 34% 78%, #f5a800 78%);
+    box-shadow: 3px 3px 0 var(--ink);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition: none !important;
   }
 }

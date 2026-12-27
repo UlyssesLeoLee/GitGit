@@ -64,8 +64,10 @@ pub fn git_stateless_rpc(
     for a in extra_args {
         cmd.arg(a);
     }
-    // The repository path is given as the final positional argument.
-    cmd.arg(repo.display().to_string());
+    // The repository is the final positional argument, and also the
+    // working directory below: a relative path would be looked up inside
+    // itself, and the default `./repos` is relative.
+    cmd.arg(".");
 
     // Hide the console window that Windows would otherwise pop up.
     #[cfg(windows)]

@@ -208,6 +208,9 @@ pub const ADMIN_PASSWORD_VAULT_KEY: &str = "gitgit.password";
 /// [`Config::worktree_root`].
 pub const WORKTREE_ROOT_ENV: &str = "GITGIT_WORKTREE_ROOT";
 
+/// The largest push accepted unless `--max-push-size-mb` says otherwise.
+pub const DEFAULT_MAX_PUSH_SIZE_MB: u64 = 2048;
+
 /// `true` iff a `--bind` value names a loopback interface.
 ///
 /// Used by the startup exposure policy: a non-loopback bind with a
@@ -264,6 +267,9 @@ pub struct Config {
     /// alternative to configuring this is not a default — it is a typed
     /// error that says which knob to turn.
     pub worktree_root: Option<PathBuf>,
+    /// The largest push the server stores to check it, in bytes. 0 is no
+    /// limit.
+    pub max_push_bytes: u64,
     /// Settings for the `s3` backend.
     ///
     /// `[FACT]` This is the existing [`S3VaultConfig`] struct, not a
@@ -301,6 +307,7 @@ impl std::fmt::Debug for Config {
             .field("vault_file_root", &self.vault_file_root)
             .field("vault_backend", &self.vault_backend)
             .field("worktree_root", &self.worktree_root)
+            .field("max_push_bytes", &self.max_push_bytes)
             .field("s3_endpoint", &self.s3_vault.endpoint)
             .field("s3_bucket", &self.s3_vault.bucket)
             .field("s3_region", &self.s3_vault.region)
@@ -326,6 +333,7 @@ impl Config {
             vault_backend: VaultBackend::default(),
             // No default working-tree root: see `Config::worktree_root`.
             worktree_root: None,
+            max_push_bytes: DEFAULT_MAX_PUSH_SIZE_MB * 1024 * 1024,
             s3_vault: S3VaultConfig {
                 endpoint: DEFAULT_S3_ENDPOINT.to_string(),
                 bucket: DEFAULT_S3_BUCKET.to_string(),

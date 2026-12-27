@@ -135,6 +135,11 @@ async fn the_embedded_server_answers_a_smart_http_upload_pack_request() {
     let repos_dir = unique_temp("repos");
     let vault_root = unique_temp("vault");
     let sha = create_repo_with_a_commit(&repos_dir, "demo").await;
+    // A repository is private until somebody says otherwise (ADR-0031).
+    // This test is about the protocol path, so it opens the repository.
+    gitgit::identity::IdentityStore::for_repos_dir(&repos_dir)
+        .set_visibility("test", "demo", gitgit::identity::Visibility::Public)
+        .unwrap();
 
     // The bind address the desktop ships with is a loopback address, and
     // the exposure policy requires one for a locally generated

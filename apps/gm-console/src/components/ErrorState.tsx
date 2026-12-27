@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { ApiError, NetworkError } from '@/api/errors';
+import { Mascot } from './Mascot';
 
 interface ErrorStateProps {
   error: unknown;
@@ -23,7 +24,9 @@ function describe(error: unknown): { title: string; body: ReactNode } {
         <span className="block">
           <span className="block">{error.message}</span>
           {error.code ? (
-            <span className="mt-1 block font-mono text-xs text-slate-400">code: {error.code}</span>
+            <span className="mt-1 block font-mono text-xs text-slate-600 dark:text-slate-300">
+              code: {error.code}
+            </span>
           ) : null}
         </span>
       ),
@@ -42,22 +45,22 @@ function describe(error: unknown): { title: string; body: ReactNode } {
 export function ErrorState({ error, title, onRetry, description }: ErrorStateProps) {
   const info = describe(error);
   return (
-    <div
-      role="alert"
-      className="card flex flex-col items-start gap-3 border-rose-300 bg-rose-50 p-6 text-rose-900 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200"
-    >
-      <p className="text-base font-semibold">{title ?? info.title}</p>
-      <div className="text-sm">{description ?? info.body}</div>
-      {onRetry ? (
-        <button
-          type="button"
-          onClick={onRetry}
-          className="btn-secondary"
-          aria-label="Retry request"
-        >
-          Retry
-        </button>
-      ) : null}
+    <div role="alert" className="card flex items-center gap-5 p-5">
+      <Mascot mood="oops" size={96} />
+      <div className="flex min-w-0 flex-col items-start gap-3">
+        <p className="text-lg font-black text-rose-700 dark:text-rose-300">{title ?? info.title}</p>
+        <div className="text-sm">{description ?? info.body}</div>
+        {onRetry ? (
+          <button
+            type="button"
+            onClick={onRetry}
+            className="btn-secondary"
+            aria-label="Retry request"
+          >
+            Retry
+          </button>
+        ) : null}
+      </div>
     </div>
   );
 }

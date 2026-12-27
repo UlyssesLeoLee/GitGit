@@ -9,7 +9,7 @@ export function NotFound() {
     <EmptyState
       title={t('errors.notFoundTitle')}
       description={t('errors.notFoundDescription')}
-      icon="404"
+      mood="oops"
       action={
         <Link to="/" className="btn-primary">
           {t('errors.goHome')}
