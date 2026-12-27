@@ -310,6 +310,7 @@ async fn another_spelling_of_a_protected_name_is_refused() {
         "refs/heads/main x",
         "refs/heads/a.LOCK",
         "refs/HEADS/main",
+        "refs/merge-requests",
         "refs/TAGS/v1",
     ] {
         let line = format!("{before} {head} {name}\0report-status");

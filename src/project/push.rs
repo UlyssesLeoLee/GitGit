@@ -109,6 +109,9 @@ pub fn read_commands(body: &mut impl Read) -> Result<Commands> {
 /// reference, which would pass by the rules for the first: no part may end
 /// with a dot, because Windows drops it, and `refs/HEADS/main` is refused,
 /// because Windows and macOS open the file of `refs/heads/main` for it.
+///
+/// A namespace is not a reference either: a file `refs/merge-requests`
+/// would leave no room for the references below it.
 pub fn check_ref_name(name: &str) -> Result<()> {
     let ok = name.starts_with("refs/")
         && name.len() <= 1024
@@ -121,6 +124,7 @@ pub fn check_ref_name(name: &str) -> Result<()> {
             .split('/')
             .all(|p| !p.is_empty() && !p.starts_with('.') && !p.ends_with('.'))
         && !name.split('/').any(|p| p.to_lowercase().ends_with(".lock"))
+        && name.split('/').count() > 2
         && name
             .split('/')
             .nth(1)
@@ -507,6 +511,8 @@ mod tests {
         for bad in [
             "main",
             "refs/heads/",
+            "refs/heads",
+            "refs/merge-requests",
             "refs/HEADS/main",
             "refs/Tags/v1",
             "refs/head\u{17f}/main",
