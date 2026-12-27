@@ -8,6 +8,16 @@
   import { t } from '$lib/i18n';
   import { formatUptime } from '$lib/utils/format';
   import { catalog } from '$lib/i18n';
+  import { pushToast } from '$lib/stores/toasts';
+  import { friendlyError } from '$lib/utils/errors';
+
+  async function attempt(action: () => Promise<void>): Promise<void> {
+    try {
+      await action();
+    } catch (e) {
+      pushToast('error', friendlyError(e));
+    }
+  }
 </script>
 
 <header
@@ -40,7 +50,7 @@
         type="button"
         class="btn-secondary"
         disabled={$serverBusy}
-        onclick={() => stopServer()}
+        onclick={() => attempt(stopServer)}
         data-testid="stop-server"
       >
         {$catalog['dashboard.stop']}
@@ -50,7 +60,7 @@
         type="button"
         class="btn-primary"
         disabled={$serverBusy}
-        onclick={() => startServer()}
+        onclick={() => attempt(() => startServer())}
         data-testid="start-server"
       >
         {$catalog['dashboard.start']}

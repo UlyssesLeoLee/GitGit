@@ -412,6 +412,7 @@ export interface Messages {
     password: string;
     submit: string;
     failed: string;
+    unreachable: string;
     checking: string;
     signOut: string;
   };

@@ -393,11 +393,12 @@ export const en: Messages = {
     shout: 'MERGE!',
     title: 'Sign in',
     description:
-      "gitgit's /api endpoints require the admin account. The password comes from the GITGIT_ADMIN_PASS environment variable, the server vault, or a random value generated at start-up.",
+      'Users sign in with an access token as the password. The admin password comes from the GITGIT_ADMIN_PASS environment variable, the server vault, or a random value generated at start-up.',
     user: 'Username',
     password: 'Password',
     submit: 'Sign in',
     failed: 'Sign-in failed: the username or password is not correct.',
+    unreachable: 'The server did not answer properly. Check that it is running and try again.',
     checking: 'Checking…',
     signOut: 'Sign out',
   },

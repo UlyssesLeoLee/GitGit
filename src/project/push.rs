@@ -4,7 +4,7 @@
 use std::io::Read;
 
 use crate::error::{GitGitError, Result};
-use crate::identity::{Directory, Principal};
+use crate::identity::{Directory, Principal, Role};
 
 use super::codeowners::CodeOwners;
 use super::git::{is_oid, split_nul, Git, ZERO_ID};
@@ -110,8 +110,8 @@ pub fn read_commands(body: &mut impl Read) -> Result<Commands> {
 /// with a dot, because Windows drops it, and `refs/HEADS/main` is refused,
 /// because Windows and macOS open the file of `refs/heads/main` for it.
 ///
-/// A namespace is not a reference either: a file `refs/merge-requests`
-/// would leave no room for the references below it.
+/// The namespaces this server uses are not references either: a file
+/// `refs/merge-requests` would leave no room for the references below it.
 pub fn check_ref_name(name: &str) -> Result<()> {
     let ok = name.starts_with("refs/")
         && name.len() <= 1024
@@ -124,7 +124,7 @@ pub fn check_ref_name(name: &str) -> Result<()> {
             .split('/')
             .all(|p| !p.is_empty() && !p.starts_with('.') && !p.ends_with('.'))
         && !name.split('/').any(|p| p.to_lowercase().ends_with(".lock"))
-        && name.split('/').count() > 2
+        && !["refs/heads", "refs/tags", "refs/merge-requests"].contains(&name)
         && name
             .split('/')
             .nth(1)
@@ -246,6 +246,32 @@ impl Gate<'_> {
             )));
         }
         Ok(())
+    }
+
+    /// The branch that becomes the default one with this push: `HEAD` names
+    /// a branch that was never pushed, and a maintainer pushes another.
+    /// Not for a developer's push, which would then lock them out of a
+    /// branch of their own.
+    pub fn first_default(&self, updates: &[RefUpdate]) -> Result<Option<String>> {
+        let pushed: Vec<&str> = updates
+            .iter()
+            .filter(|u| u.new.is_some())
+            .filter_map(|u| u.name.strip_prefix("refs/heads/"))
+            .collect();
+        let Some(first) = pushed.first() else {
+            return Ok(None);
+        };
+        let role = self.directory.effective_role(self.who, self.repo);
+        if !role.is_some_and(|r| r >= Role::Maintainer) {
+            return Ok(None);
+        }
+        if let Some(default) = self.git.default_branch()? {
+            if pushed.contains(&default.as_str()) || self.git.branch(&default)?.is_some() {
+                return Ok(None);
+            }
+        }
+        let usual = ["main", "master"].into_iter().find(|b| pushed.contains(b));
+        Ok(Some(usual.unwrap_or(first).to_string()))
     }
 
     /// Whether [`Self::check_contents`] would look at anything.
@@ -505,7 +531,12 @@ mod tests {
 
     #[test]
     fn names_that_windows_or_git_would_read_as_another_are_refused() {
-        for good in ["refs/heads/main", "refs/heads/feat/a.b", "refs/heads/中文"] {
+        for good in [
+            "refs/heads/main",
+            "refs/heads/feat/a.b",
+            "refs/heads/中文",
+            "refs/stash",
+        ] {
             assert!(check_ref_name(good).is_ok(), "{good}");
         }
         for bad in [
