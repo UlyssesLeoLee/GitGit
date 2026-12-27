@@ -42,14 +42,14 @@ export function Settings() {
   return (
     <section aria-labelledby="settings-title" className="space-y-6">
       <header>
-        <h1 id="settings-title" className="text-2xl font-semibold tracking-tight">
-          {t('settings.title')}
-        </h1>
-        <p className="text-sm text-slate-500 dark:text-slate-400">{t('settings.description')}</p>
+        <h1 id="settings-title">{t('settings.title')}</h1>
+        <p className="mt-2 text-sm text-slate-700 dark:text-slate-300">
+          {t('settings.description')}
+        </p>
       </header>
 
       <article className="card space-y-3 p-4" aria-label={t('settings.backendStatus')}>
-        <h2 className="text-sm font-semibold">{t('settings.backendStatus')}</h2>
+        <h2 className="caption">{t('settings.backendStatus')}</h2>
         {health.isLoading && <Loading label={t('app.states.loading')} />}
         {health.isError && <ErrorState error={health.error} onRetry={() => health.refetch()} />}
         {health.data && (
@@ -67,7 +67,7 @@ export function Settings() {
       </article>
 
       <article className="card space-y-3 p-4">
-        <h2 className="text-sm font-semibold">{t('settings.gitgitPassword')}</h2>
+        <h2 className="caption">{t('settings.gitgitPassword')}</h2>
         <p className="text-xs text-slate-500 dark:text-slate-400">
           {t('settings.gitgitPasswordHint')}
         </p>

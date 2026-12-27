@@ -54,11 +54,7 @@ export function CopyButton({
       onClick={handleClick}
       aria-live="polite"
       aria-label={done ? copiedLabel : label}
-      className={
-        'btn-secondary ' +
-        (done ? 'border-emerald-500 text-emerald-600 dark:text-emerald-400 ' : '') +
-        (className ?? '')
-      }
+      className={'btn-secondary ' + (done ? '!bg-[#6ce8a2] ' : '') + (className ?? '')}
     >
       {done ? copiedLabel : label}
     </button>

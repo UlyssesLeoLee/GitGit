@@ -99,6 +99,29 @@ into the JavaScript bundle that ships to every browser.
   start-up. Changing it in the desktop Settings page takes effect at the next
   server start, and the page says so rather than claiming an immediate effect.
 
+### Repository access (since 2026-12-26)
+
+Until 2026-12-26 `git-upload-pack` checked no credential: **anyone who could
+reach the port could clone every repository.** Repositories are now private
+unless an owner makes them `internal` or `public`, and every Git and API
+request is decided by the caller's role, the repository's visibility and the
+token's scopes ([ADR-0031](docs/adr/0031-identity-and-permission-model.md)).
+
+If a server of an earlier version was reachable by people who should not have
+read its repositories, treat the secrets in those repositories as disclosed.
+
+- Tokens are 244 random bits. Only their SHA-256 is stored, in
+  `<repos_dir>/.gitgit/identity.json`. Restrict that directory to the account
+  the server runs as: whoever can write it can grant themselves any role.
+- There are no user passwords, no second factor and no rate limiting yet.
+- A push is checked in full before any of it is stored: protected branches and
+  tags, push rules and code owners ([ADR-0032](docs/adr/0032-branch-protection-and-merge-requests.md)).
+  A check that fails to run refuses the push. The rules bind administrators too,
+  but an administrator can change them, and the change is in the audit log.
+- The credential file check looks at file **names**, not at their content.
+- The audit log in the same directory is not rotated, and is not protected
+  against someone who can write files as the server's account.
+
 The MinIO backend is dev/test-only and is not part of any release.
 
 ### The Windows installers are unsigned

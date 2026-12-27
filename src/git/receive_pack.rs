@@ -159,6 +159,24 @@ pub fn peek_capabilities(body: &[u8]) -> Vec<String> {
     caps.split_whitespace().map(|s| s.to_string()).collect()
 }
 
+/// Answer a push that was refused as a whole, before either
+/// implementation saw it (ADR-0032 §2.1). The objects were fine; every
+/// reference is reported with the same reason.
+pub fn refuse(request: &Request, reason: &str) -> Vec<u8> {
+    let mut reason: String = reason
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    while reason.len() > 1000 {
+        reason.pop();
+    }
+    let mut lines = vec!["unpack ok".to_string()];
+    for command in &request.commands {
+        lines.push(format!("ng {} {reason}", command.ref_name));
+    }
+    report(&lines, request)
+}
+
 /// Answer a push ✓ — the whole response ✓.
 ///
 /// `[FACT]` The **objects** go in first ✓ ⇒ because a ref must never

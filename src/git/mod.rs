@@ -43,9 +43,9 @@
 //! advertisement is this repository's own ✓ ⇒ but the **data** still
 //! travels through git's binary ✓ ⇒ the next slice replaces that too ✓.
 //!
-//! `[INFERENCE]` The **index** is **read** here ✓ ⇒ the **writing** of it
-//! ✓ and the **working tree** ✓ — what `git status` compares the index
-//! against ✓ — are not ✓ ⇒ ⇒ ⇒ ⇒ they are the next slices of that lane ✓.
+//! `[INFERENCE]` The **index** is **read** and **written** here ✓ ⇒ ⇒ ⇒
+//! the **working tree** ✓ — what `git status` compares the index against
+//! ✓ — is not ✓ ⇒ ⇒ ⇒ ⇒ that is the next slice of that lane ✓.
 
 pub mod index;
 pub mod object;

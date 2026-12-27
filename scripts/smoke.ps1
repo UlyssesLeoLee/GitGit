@@ -15,7 +15,14 @@
     5. Create a `feature` branch, push.
     6. Clone a second time, fetch, merge origin/feature, verify the
        merge commit and the file content from the feature branch.
-    7. Verify a push without credentials is rejected.
+    7. Verify that without credentials a clone of the private repository
+       is rejected, that making it public with the CLI opens the clone on
+       the running server, and that a push is rejected all the same.
+       Then push with a user's token, revoke it, and verify the next
+       push is rejected.
+       In between, with the same token: a push to the protected default
+       branch is refused and says why, and a merge request takes the same
+       commit there once a maintainer merges it.
     8. Kill the server, print PASS / FAIL.
 
     Portable: runs on Windows pwsh 7 and on ubuntu-latest CI runners.
@@ -209,15 +216,11 @@ finally {
     else { $env:GITGIT_ADMIN_USER = $prevAdminUser }
 }
 
-# The credential as git sees it in a URL. Only `POST
-# /git-receive-pack` is authenticated -- clone and `info/refs` are open
-# by design -- so this is what the push in steps 4 and 5 authenticates
-# with, and it is the reason the anonymous clone in step 8 still works.
+# The credential as git sees it in a URL. A new repository is private
+# (ADR-0031), so the clones and the pushes below both authenticate with it.
 $Credential = '{0}:{1}' -f $AdminUser, $AdminPass
 
-# 4. init-repo via the CLI BEFORE the readiness probe. The probe hits
-#    /repos/<name>.git/info/refs, which 404s if the bare repo doesn't
-#    exist yet on disk.
+# 4. init-repo via the CLI, on the repos directory the server is using.
 Write-Status "gitgit init-repo $RepoName"
 $initOut = & $bin init-repo $RepoName --repos-dir $reposDir 2>&1
 if ($LASTEXITCODE -ne 0) { Fail "init-repo failed: $($initOut -join "`n")" }
@@ -225,8 +228,9 @@ if (-not (Test-Path (Join-Path $reposDir "$RepoName.git/HEAD"))) {
     Fail "bare repo HEAD not found at $reposDir/$RepoName.git/HEAD"
 }
 
-# 5. Wait until /info/refs responds 200 (with a query string) ------------
-$probeUrl = "http://$Bind/repos/$RepoName.git/info/refs?service=git-upload-pack"
+# 5. Wait until the liveness probe responds 200. It is the one route that
+#    needs no credential; /info/refs answers 401 for a private repository.
+$probeUrl = "http://$Bind/api/health"
 Write-Status "waiting for $probeUrl"
 $ready = Wait-HttpReady -Url $probeUrl -MaxAttempts 50 -DelayMs 200
 if (-not $ready) {
@@ -388,11 +392,25 @@ finally {
     Pop-Location
 }
 
-# 8. Auth enforcement on receive-pack -----------------------------------
-Write-Status "negative auth: push without creds must fail"
+# 8. Auth enforcement ----------------------------------------------------
 $port = $Bind.Split(':')[1]
+$anonUrl = "http://127.0.0.1:$port/repos/$RepoName.git"
 $tmpdir = Join-Path $TmpRoot 'clone-anon'
-Invoke-Git clone "http://127.0.0.1:$port/repos/$RepoName.git" $tmpdir 2>&1 | Out-Null
+# git must fail rather than wait for someone to type a password.
+$env:GIT_TERMINAL_PROMPT = '0'
+
+Write-Status "negative auth: clone of a private repository without creds must fail"
+Invoke-Git -c credential.helper= clone $anonUrl $tmpdir 2>&1 | ForEach-Object { Write-Status "  clone-output: $_" }
+if ($LASTEXITCODE -eq 0) { Fail "an anonymous clone of a private repository succeeded" }
+Write-Status "  anonymous clone of the private repository failed"
+
+$visOut = & $bin access visibility $RepoName public --repos-dir $reposDir 2>&1
+if ($LASTEXITCODE -ne 0) { Fail "access visibility failed: $($visOut -join "`n")" }
+Invoke-Git -c credential.helper= clone $anonUrl $tmpdir 2>&1 | Out-Null
+if ($LASTEXITCODE -ne 0) { Fail "an anonymous clone of a public repository failed" }
+Write-Status "  anonymous clone of the public repository succeeded"
+
+Write-Status "negative auth: push without creds must fail"
 Push-Location $tmpdir
 try {
     Invoke-Git config user.email "anon@gitgit.local" | Out-Null
@@ -433,6 +451,66 @@ try {
     else {
         Write-Status "  unauthenticated push failed (exit=$pushExit, push output shows no auth challenge: failure reason not identified)"
     }
+}
+finally {
+    Pop-Location
+}
+
+# 8b. A user's token: works, then stops working when it is revoked --------
+Write-Status "token auth: a developer pushes, and a revoked token does not"
+foreach ($cliArgs in @(
+        @('user', 'add', 'smoke-dev'),
+        @('access', 'grant', $RepoName, 'smoke-dev', 'developer'))) {
+    $cliOut = & $bin @cliArgs --repos-dir $reposDir 2>&1
+    if ($LASTEXITCODE -ne 0) { Fail "gitgit $($cliArgs -join ' ') failed: $($cliOut -join "`n")" }
+}
+$userToken = (& $bin token create smoke-dev smoke --scopes write_repository,api --repos-dir $reposDir | Select-Object -Last 1).Trim()
+if ($LASTEXITCODE -ne 0 -or -not $userToken) { Fail "token create failed" }
+$tokenUrl = "http://smoke-dev:$userToken@127.0.0.1:$port/repos/$RepoName.git"
+Push-Location $tmpdir
+try {
+    Invoke-Git -c credential.helper= push $tokenUrl "HEAD:refs/heads/by-token" 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { Fail "a push with a developer's token failed" }
+    Write-Status "  push with the token succeeded"
+
+    # The default branch of a new repository is protected (ADR-0032).
+    $refusal = (Invoke-Git -c credential.helper= push $tokenUrl "HEAD:refs/heads/$defaultBranch" 2>&1) -join "`n"
+    if ($LASTEXITCODE -eq 0) { Fail "a developer pushed to the protected branch" }
+    if ($refusal -notmatch 'protected branch') { Fail "the refusal does not say why: $refusal" }
+    Write-Status "  push to the protected branch was refused"
+    # An administrator may push there, but nobody rewrites it.
+    $adminUrl = "http://$Credential@127.0.0.1:$port/repos/$RepoName.git"
+    $old = (Invoke-Git -C $bareRepo rev-parse "refs/heads/$defaultBranch").Trim()
+    Invoke-Git checkout -q --orphan rewritten | Out-Null
+    Invoke-Git commit -q -m 'another history' | Out-Null
+    $refusal = (Invoke-Git -c credential.helper= push --force $adminUrl "HEAD:refs/heads/$defaultBranch" 2>&1) -join "`n"
+    if ($LASTEXITCODE -eq 0) { Fail "the protected branch was force-pushed" }
+    if ($refusal -notmatch 'force-pushed') { Fail "the refusal does not say why: $refusal" }
+    if ((Invoke-Git -C $bareRepo rev-parse "refs/heads/$defaultBranch").Trim() -ne $old) { Fail "a refused push moved the branch" }
+    Write-Status "  force push to the protected branch was refused"
+
+    function Invoke-Api([string]$Login, [string]$Method, [string]$Path, $Body) {
+        $basic = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Login))
+        Invoke-RestMethod -Method $Method -Uri "http://127.0.0.1:$port/api/repos/$RepoName$Path" `
+            -Headers @{ authorization = "Basic $basic" } -ContentType 'application/json' `
+            -Body ($Body | ConvertTo-Json -Depth 9)
+    }
+    $mr = Invoke-Api "smoke-dev:$userToken" Post '/merge_requests' @{
+        title = 'smoke'; source_branch = 'by-token'; target_branch = $defaultBranch }
+    if (-not $mr.mergeable) { Fail "the merge request cannot be merged: $($mr.checks | ConvertTo-Json -Compress)" }
+    if ($mr.can.merge) { Fail "a developer may merge into the protected branch" }
+    $mr = Invoke-Api $Credential Post "/merge_requests/$($mr.iid)/merge" @{ head_sha = $mr.head_sha }
+    $tip = (Invoke-Git -C $bareRepo rev-parse "refs/heads/$defaultBranch").Trim()
+    if ($mr.state -ne 'merged' -or $mr.merged.sha -ne $tip) { Fail "the merge request did not move the branch" }
+    Invoke-Git -C $bareRepo merge-base --is-ancestor $mr.head_sha $tip | Out-Null
+    if ($LASTEXITCODE -ne 0) { Fail "the merged branch lacks the source commit" }
+    Write-Status "  merge request !$($mr.iid) was merged into the protected branch"
+
+    & $bin token revoke smoke-dev smoke --repos-dir $reposDir | Out-Null
+    if ($LASTEXITCODE -ne 0) { Fail "token revoke failed" }
+    Invoke-Git -c credential.helper= push $tokenUrl "HEAD:refs/heads/after-revoke" 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 0) { Fail "a push with a revoked token succeeded" }
+    Write-Status "  push with the revoked token failed"
 }
 finally {
     Pop-Location

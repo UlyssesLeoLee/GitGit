@@ -81,14 +81,40 @@ tests/unit/    vitest specs
 
 | Path | Component | Purpose |
 | --- | --- | --- |
-| `/` | `Home` | repo grid |
+| `/` | `Home` | repository list, filter, create |
 | `/repos/:name` | `RepoDetail` | refs + log + clone URL card |
+| `/repos/:name/merge_requests` | `MergeRequests` | merge requests by state |
+| `/repos/:name/merge_requests/new` | `NewMergeRequest` | open one |
+| `/repos/:name/merge_requests/:iid` | `MergeRequestDetail` | discussion, diff, commits, conflicts, merge |
+| `/repos/:name/members` | `Members` | users and teams with their roles |
+| `/repos/:name/settings` | `RepoSettings` | protected branches and tags, push rules, merge rules |
+| `/admin/users` | `Users` | accounts and access tokens |
+| `/admin/teams` | `Teams` | teams and their members |
+| `/admin/audit` | `AuditLog` | changes to accounts and permissions |
 | `/vault` | `Vault` | every user-visible key |
 | `/vault/:key` | `VaultKeyDetail` | current value (masked) + timeline |
 | `/vault/:key/diff?base=&head=` | `VaultDiff` | version-to-version diff |
 | `/vault/:key/restore?target=` | `VaultRestore` | restore to a chosen version |
 | `/settings` | `Settings` | backend health + `gitgit.password` rotation |
 | `/404` | `NotFound` | catch-all |
+
+## Look
+
+The layout follows GitLab: a sidebar with the pages of the open repository,
+then the whole server, then administration; a breadcrumb bar; lists as rows.
+The style is an American comic, cel-shaded:
+
+- One ink line around every surface, and shadows without blur (`--ink`).
+- Two or three flat tones per surface with a hard edge between them.
+- Halftone dots on the page, bursts for a sound effect, bubbles for comments.
+
+Colours are in `tailwind.config.js` (`slate` is replaced by a violet ink
+scale), the shared classes (`.card`, `.btn-*`, `.badge-*`, `.tabs`,
+`.caption`, `.bubble`, `.burst`) in `src/index.css`. Use those rather than
+new borders and shadows. Bangers has capitals only, so it is for our own
+labels, never for a name somebody typed; it is bundled
+(`src/assets/fonts`, SIL OFL 1.1) and nothing is loaded from elsewhere. The
+mascot (`components/Mascot.tsx`) is drawn for this project.
 
 ## Environment variables
 

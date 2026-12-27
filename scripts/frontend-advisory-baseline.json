@@ -137,6 +137,54 @@
           "resolvedOn": "2026-10-24",
           "resolvedBy": "postcss-selector-parser 6.1.4 -> 7.1.7 via a pnpm.overrides pin",
           "note": "tailwindcss@3.4.19 declares postcss-selector-parser ^6.0.10, and every 6.x release is inside the advisory's vulnerable range (<7.1.6), so no in-range version clears it. The pin moves the package to 7.1.7, which is inside the advisory's own patched range (>=7.1.6) — it is not a suppression, and `pnpm audit` reports no finding because the version is genuinely fixed, not because anything was ignored. The override is a forced major substitution (6.x -> 7.x) under a parent that declares ^6.0.10, so it was verified rather than assumed: the generated CSS is byte-identical before and after (sha256 unchanged), the build succeeds, and the full test suite stays green."
+        },
+        {
+          "id": "GHSA-wp8c-jm64-5g84",
+          "npmAdvisoryId": 1253787,
+          "module": "parse5",
+          "severity": "high",
+          "version": "7.3.0",
+          "vulnerableVersions": ">=7.0.0 <8.1.1",
+          "patchedVersions": ">=8.1.1",
+          "tree": "dev",
+          "resolvedOn": "2026-12-26",
+          "resolvedBy": "parse5 7.3.0 -> 8.1.1 (transitive through jsdom, via a version-scoped pnpm.overrides pin)"
+        },
+        {
+          "id": "GHSA-67xj-gfww-g738",
+          "npmAdvisoryId": 1254466,
+          "module": "postcss-selector-parser",
+          "severity": "moderate",
+          "version": "7.1.7",
+          "vulnerableVersions": ">=7.0.0 <7.1.8",
+          "patchedVersions": ">=7.1.8",
+          "tree": "dev",
+          "resolvedOn": "2026-12-26",
+          "resolvedBy": "postcss-selector-parser 7.1.7 -> 7.1.8 (transitive through tailwindcss, via the existing pnpm.overrides pin)"
+        },
+        {
+          "id": "GHSA-rfgr-cjwv-66j6",
+          "npmAdvisoryId": 1253088,
+          "module": "semver",
+          "severity": "moderate",
+          "version": "7.8.5",
+          "vulnerableVersions": ">=7.0.0 <7.8.6",
+          "patchedVersions": ">=7.8.6",
+          "tree": "dev",
+          "resolvedOn": "2026-12-26",
+          "resolvedBy": "semver 7.8.5 -> 7.8.6 (transitive, lockfile refresh)"
+        },
+        {
+          "id": "GHSA-p4f5-76q4-ffq7",
+          "npmAdvisoryId": 1253287,
+          "module": "vite",
+          "severity": "critical",
+          "version": "7.3.7",
+          "vulnerableVersions": ">=7.0.0 <7.3.8",
+          "patchedVersions": ">=7.3.8",
+          "tree": "dev",
+          "resolvedOn": "2026-12-26",
+          "resolvedBy": "vite 7.3.7 -> 7.3.8 (direct, ^7.3.8)"
         }
       ]
     },
@@ -473,6 +521,78 @@
           "resolvedOn": "2026-10-31",
           "resolvedBy": "follow-redirects 1.16.1 -> 1.16.2 (transitive, re-resolved via axios; no override and no range change were needed)",
           "note": "[FACT] This was the one NEW advisory in this tree that was a PRODUCTION dependency: `axios` is a runtime dependency of gm-console and declares `follow-redirects: ^1.15.6`, so 1.16.2 was already inside the range the parent allowed. The fix was therefore a re-resolution of the lockfile entry, not an override and not a range change. [FACT] The advisory is about cross-realm `sensitiveHeaders` arrays being discarded and custom credentials following redirects, which is exactly the failure a redirect-following HTTP client in a credential-bearing admin UI must not have. [FACT] The version recorded here is the vulnerable version that WAS FOUND, not the version it was fixed to, so the checker corroborates it against npm as follow-redirects@1.16.1."
+        },
+        {
+          "id": "GHSA-6746-99mh-37fc",
+          "npmAdvisoryId": 1254470,
+          "module": "axios",
+          "severity": "high",
+          "version": "1.20.0",
+          "vulnerableVersions": ">=1.7.6 <1.21.0",
+          "patchedVersions": ">=1.21.0",
+          "tree": "runtime",
+          "resolvedOn": "2026-12-26",
+          "resolvedBy": "axios 1.20.0 -> 1.22.0 (direct, ^1.22.0)"
+        },
+        {
+          "id": "GHSA-26pv-57r2-4g6r",
+          "npmAdvisoryId": 1254618,
+          "module": "axios",
+          "severity": "moderate",
+          "version": "1.20.0",
+          "vulnerableVersions": ">=1.0.0 <1.22.0",
+          "patchedVersions": ">=1.22.0",
+          "tree": "runtime",
+          "resolvedOn": "2026-12-26",
+          "resolvedBy": "axios 1.20.0 -> 1.22.0 (direct, ^1.22.0)"
+        },
+        {
+          "id": "GHSA-wp8c-jm64-5g84",
+          "npmAdvisoryId": 1253787,
+          "module": "parse5",
+          "severity": "high",
+          "version": "7.3.0",
+          "vulnerableVersions": ">=7.0.0 <8.1.1",
+          "patchedVersions": ">=8.1.1",
+          "tree": "dev",
+          "resolvedOn": "2026-12-26",
+          "resolvedBy": "parse5 7.3.0 -> 8.1.1 (transitive through jsdom, via a version-scoped pnpm.overrides pin)"
+        },
+        {
+          "id": "GHSA-67xj-gfww-g738",
+          "npmAdvisoryId": 1254466,
+          "module": "postcss-selector-parser",
+          "severity": "moderate",
+          "version": "7.1.7",
+          "vulnerableVersions": ">=7.0.0 <7.1.8",
+          "patchedVersions": ">=7.1.8",
+          "tree": "dev",
+          "resolvedOn": "2026-12-26",
+          "resolvedBy": "postcss-selector-parser 7.1.7 -> 7.1.8 (transitive through tailwindcss, via the existing pnpm.overrides pin)"
+        },
+        {
+          "id": "GHSA-rfgr-cjwv-66j6",
+          "npmAdvisoryId": 1253089,
+          "module": "semver",
+          "severity": "moderate",
+          "version": "6.3.1",
+          "vulnerableVersions": ">=6.0.0 <6.3.2",
+          "patchedVersions": ">=6.3.2",
+          "tree": "dev",
+          "resolvedOn": "2026-12-26",
+          "resolvedBy": "semver 6.3.1 -> 6.3.2 and 7.8.5 -> 7.8.6 (transitive, lockfile refresh)"
+        },
+        {
+          "id": "GHSA-p4f5-76q4-ffq7",
+          "npmAdvisoryId": 1253287,
+          "module": "vite",
+          "severity": "critical",
+          "version": "7.3.7",
+          "vulnerableVersions": ">=7.0.0 <7.3.8",
+          "patchedVersions": ">=7.3.8",
+          "tree": "dev",
+          "resolvedOn": "2026-12-26",
+          "resolvedBy": "vite 7.3.7 -> 7.3.8 (direct, ^7.3.8)"
         }
       ]
     }

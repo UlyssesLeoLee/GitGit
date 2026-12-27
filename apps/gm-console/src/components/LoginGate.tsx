@@ -2,6 +2,8 @@ import { useState, type FormEvent, type ReactNode } from 'react';
 import { listRepos } from '@/api/repos';
 import { useTranslate } from '@/i18n/runtime';
 import { useCredentialsStore } from '@/stores/credentials';
+import { Avatar } from './Avatar';
+import { Mascot } from './Mascot';
 
 interface LoginGateProps {
   children: ReactNode;
@@ -37,7 +39,7 @@ export function LoginGate({ children }: LoginGateProps) {
   if (credential) {
     return (
       <>
-        <SignOutBar onSignOut={signOut} label={t('login.signOut')} />
+        <SignOutBar user={credential.user} onSignOut={signOut} label={t('login.signOut')} />
         {children}
       </>
     );
@@ -73,16 +75,20 @@ export function LoginGate({ children }: LoginGateProps) {
   }
 
   return (
-    <main className="flex min-h-screen items-center justify-center p-6">
+    <main className="sunburst flex min-h-screen flex-wrap items-center justify-center gap-x-16 gap-y-4 p-6">
+      <div className="hidden flex-col items-center gap-2 md:flex" aria-hidden="true">
+        <span className="burst font-comic text-4xl font-black tracking-wider text-ink">
+          {t('login.shout')}
+        </span>
+        <Mascot size={340} />
+      </div>
       <form
         onSubmit={onSubmit}
         className="card flex w-full max-w-sm flex-col gap-4 p-6"
         aria-labelledby="login-title"
       >
-        <h1 id="login-title" className="text-lg font-semibold">
-          {t('login.title')}
-        </h1>
-        <p className="text-sm text-slate-500 dark:text-slate-400">{t('login.description')}</p>
+        <h1 id="login-title">{t('login.title')}</h1>
+        <p className="text-sm text-slate-600 dark:text-slate-300">{t('login.description')}</p>
 
         <label className="flex flex-col gap-1 text-sm" htmlFor="login-user">
           <span>{t('login.user')}</span>
@@ -112,7 +118,7 @@ export function LoginGate({ children }: LoginGateProps) {
         </label>
 
         {failed ? (
-          <p role="alert" className="text-sm text-rose-600 dark:text-rose-400">
+          <p role="alert" className="text-sm font-bold text-rose-700 dark:text-rose-300">
             {t('login.failed')}
           </p>
         ) : null}
@@ -130,10 +136,12 @@ export function LoginGate({ children }: LoginGateProps) {
  * without it, an operator who signed in on a shared machine has no way
  * to clear the in-memory credential short of reloading the page.
  */
-function SignOutBar({ onSignOut, label }: { onSignOut: () => void; label: string }) {
+function SignOutBar(props: { user: string; onSignOut: () => void; label: string }) {
+  const { user, onSignOut, label } = props;
   return (
-    <div className="flex justify-end border-b border-slate-200 p-2 dark:border-slate-800">
-      <button type="button" className="btn-secondary" onClick={onSignOut}>
+    <div className="fixed right-4 top-0 z-[25] flex h-16 items-center gap-2" title={user}>
+      <Avatar name={user} round size={36} />
+      <button type="button" className="btn-secondary px-3 py-1" onClick={onSignOut}>
         {label}
       </button>
     </div>

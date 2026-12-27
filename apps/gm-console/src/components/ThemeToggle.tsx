@@ -17,7 +17,7 @@ export function ThemeToggle() {
     <div
       role="radiogroup"
       aria-label="Theme"
-      className="inline-flex overflow-hidden rounded-md border border-slate-300 bg-white text-sm dark:border-slate-700 dark:bg-slate-900"
+      className="ink inline-flex overflow-hidden rounded-xl bg-white text-sm font-bold"
     >
       {OPTIONS.map((opt) => (
         <button
@@ -29,9 +29,7 @@ export function ThemeToggle() {
           onClick={() => setTheme(opt.value)}
           className={
             'px-2.5 py-1.5 transition ' +
-            (theme === opt.value
-              ? 'bg-brand-600 text-white'
-              : 'text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800')
+            (theme === opt.value ? 'bg-hero-yellow text-ink' : 'text-ink hover:bg-slate-100')
           }
         >
           <span aria-hidden="true">{opt.label}</span>
