@@ -110,8 +110,8 @@ pub fn read_commands(body: &mut impl Read) -> Result<Commands> {
 /// with a dot, because Windows drops it, and `refs/HEADS/main` is refused,
 /// because Windows and macOS open the file of `refs/heads/main` for it.
 ///
-/// A namespace is not a reference either: a file `refs/merge-requests`
-/// would leave no room for the references below it.
+/// The namespaces this server uses are not references either: a file
+/// `refs/merge-requests` would leave no room for the references below it.
 pub fn check_ref_name(name: &str) -> Result<()> {
     let ok = name.starts_with("refs/")
         && name.len() <= 1024
@@ -124,7 +124,7 @@ pub fn check_ref_name(name: &str) -> Result<()> {
             .split('/')
             .all(|p| !p.is_empty() && !p.starts_with('.') && !p.ends_with('.'))
         && !name.split('/').any(|p| p.to_lowercase().ends_with(".lock"))
-        && name.split('/').count() > 2
+        && !["refs/heads", "refs/tags", "refs/merge-requests"].contains(&name)
         && name
             .split('/')
             .nth(1)
@@ -505,7 +505,12 @@ mod tests {
 
     #[test]
     fn names_that_windows_or_git_would_read_as_another_are_refused() {
-        for good in ["refs/heads/main", "refs/heads/feat/a.b", "refs/heads/中文"] {
+        for good in [
+            "refs/heads/main",
+            "refs/heads/feat/a.b",
+            "refs/heads/中文",
+            "refs/stash",
+        ] {
             assert!(check_ref_name(good).is_ok(), "{good}");
         }
         for bad in [
