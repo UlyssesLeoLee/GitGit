@@ -97,6 +97,8 @@ fn build_config(cli: &Cli) -> anyhow::Result<Config> {
     };
     let mut config = Config::new(cli.bind.clone(), cli.repos_dir.clone(), vault_file_root);
 
+    config.max_push_bytes = cli.max_push_size_mb.saturating_mul(1024 * 1024);
+
     // Where the working trees live.
     //
     // `[FACT]` There is no default and no fallback, and the reason is

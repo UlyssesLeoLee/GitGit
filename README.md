@@ -259,7 +259,7 @@ gitgit protect tag demo 'v*' --create maintainer
 
 推送规则、审批规则、合并方式在控制台的「规则」页设置，合并请求在「合并请求」页。
 
-顶层参数：`--bind`（默认 `127.0.0.1:8080`，仅本机；需要局域网访问时显式传 `--bind 0.0.0.0:8080`）、`--repos-dir`、`--vault-file-root`。
+顶层参数：`--bind`（默认 `127.0.0.1:8080`，仅本机；需要局域网访问时显式传 `--bind 0.0.0.0:8080`）、`--repos-dir`、`--vault-file-root`、`--max-push-size-mb`（单次推送的上限，默认 2048，`0` 为不限；超出返回 413）。
 
 ### HTTP API
 

@@ -46,11 +46,31 @@ pub(crate) async fn admit(
         (StatusCode::INTERNAL_SERVER_ERROR, text).into_response()
     };
     let (parts, body) = request.into_parts();
+    let limit = state.config.max_push_bytes;
+    let too_large = || {
+        tracing::warn!(repo, limit, "a push was larger than the limit");
+        let text = format!(
+            "the push is larger than the {} MiB this server accepts (--max-push-size-mb)",
+            limit / (1024 * 1024)
+        );
+        (StatusCode::PAYLOAD_TOO_LARGE, text).into_response()
+    };
+    let announced = parts
+        .headers
+        .get("content-length")
+        .and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+    if limit > 0 && announced.is_some_and(|n| n > limit) {
+        return Err(too_large());
+    }
     let dir = Incoming(state.projects.store.incoming().map_err(failed)?);
     let spooled = dir.0.join("request");
-    if let Err(e) = spool(body, &spooled).await {
-        tracing::warn!(error = %e, repo, "a push did not arrive in full");
-        return Err((StatusCode::BAD_REQUEST, "the request is incomplete").into_response());
+    match spool(body, &spooled, limit).await {
+        Ok(true) => {}
+        Ok(false) => return Err(too_large()),
+        Err(e) => {
+            tracing::warn!(error = %e, repo, "a push did not arrive in full");
+            return Err((StatusCode::BAD_REQUEST, "the request is incomplete").into_response());
+        }
     }
 
     let (st, w, r, p, d) = (
@@ -100,14 +120,22 @@ pub(crate) async fn admit(
     Ok(Request::from_parts(parts, Body::from_stream(stream)))
 }
 
-async fn spool(body: Body, to: &Path) -> std::io::Result<()> {
+/// Store the request. `false` once it is larger than `limit` (0 is none);
+/// a request need not say its size, so the bytes are counted.
+async fn spool(body: Body, to: &Path, limit: u64) -> std::io::Result<bool> {
     let mut file = tokio::fs::File::create(to).await?;
     let mut stream = body.into_data_stream();
+    let mut size = 0u64;
     while let Some(chunk) = stream.next().await {
-        file.write_all(&chunk.map_err(std::io::Error::other)?)
-            .await?;
+        let chunk = chunk.map_err(std::io::Error::other)?;
+        size += chunk.len() as u64;
+        if limit > 0 && size > limit {
+            return Ok(false);
+        }
+        file.write_all(&chunk).await?;
     }
-    file.flush().await
+    file.flush().await?;
+    Ok(true)
 }
 
 /// `Some` is the report of a refused push.

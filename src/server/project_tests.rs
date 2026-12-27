@@ -305,7 +305,13 @@ async fn another_spelling_of_a_protected_name_is_refused() {
     }
     // Git itself would not send this one, so it is sent by hand.
     let head = s.git(&["rev-parse", "HEAD"]);
-    for name in ["refs/heads/main.", "refs/heads/main x", "refs/heads/a.LOCK"] {
+    for name in [
+        "refs/heads/main.",
+        "refs/heads/main x",
+        "refs/heads/a.LOCK",
+        "refs/HEADS/main",
+        "refs/TAGS/v1",
+    ] {
         let line = format!("{before} {head} {name}\0report-status");
         let body = format!("{:04x}{line}0000", line.len() + 4);
         let auth =
@@ -320,6 +326,32 @@ async fn another_spelling_of_a_protected_name_is_refused() {
         assert_eq!(resp.status().as_u16(), 400, "{name}");
     }
     assert_eq!(s.server_sha("main"), Some(before));
+
+    // A push over the size limit is refused whether it says its size or
+    // not, and nothing of it stays on the disk.
+    let mut config = (*s.state.config).clone();
+    config.max_push_bytes = 1024;
+    let mut state = s.state.clone();
+    state.config = Arc::new(config);
+    for announced in [true, false] {
+        let auth =
+            base64::engine::general_purpose::STANDARD.encode(format!("admin:{ROOT_PASSWORD}"));
+        let mut req = Request::builder()
+            .method("POST")
+            .uri(format!("/repos/{REPO}.git/git-receive-pack"))
+            .header("authorization", format!("Basic {auth}"));
+        if announced {
+            req = req.header("content-length", "1025");
+        }
+        let req = req.body(Body::from(vec![b'0'; 1025])).unwrap();
+        let resp = build_router(state.clone()).oneshot(req).await.unwrap();
+        assert_eq!(resp.status().as_u16(), 413, "announced: {announced}");
+    }
+    let incoming = s.state.projects.store.incoming().unwrap();
+    let left = std::fs::read_dir(incoming.parent().unwrap())
+        .unwrap()
+        .count();
+    assert_eq!(left, 1, "only the directory just made");
 }
 
 /// The checks believe the old id a client states, so both receive-packs

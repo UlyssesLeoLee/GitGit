@@ -105,8 +105,10 @@ pub fn read_commands(body: &mut impl Read) -> Result<Commands> {
     }
 }
 
-/// `git check-ref-format`, plus: no part may end with a dot. Windows drops
-/// it, which would make `main.` another way to write `main`.
+/// `git check-ref-format`, plus two rules against a second spelling of a
+/// reference, which would pass by the rules for the first: no part may end
+/// with a dot, because Windows drops it, and `refs/HEADS/main` is refused,
+/// because Windows and macOS open the file of `refs/heads/main` for it.
 pub fn check_ref_name(name: &str) -> Result<()> {
     let ok = name.starts_with("refs/")
         && name.len() <= 1024
@@ -118,7 +120,11 @@ pub fn check_ref_name(name: &str) -> Result<()> {
         && name
             .split('/')
             .all(|p| !p.is_empty() && !p.starts_with('.') && !p.ends_with('.'))
-        && !name.split('/').any(|p| p.to_lowercase().ends_with(".lock"));
+        && !name.split('/').any(|p| p.to_lowercase().ends_with(".lock"))
+        && name
+            .split('/')
+            .nth(1)
+            .is_some_and(|p| p.bytes().all(|b| b.is_ascii() && !b.is_ascii_uppercase()));
     if ok {
         return Ok(());
     }
@@ -501,6 +507,9 @@ mod tests {
         for bad in [
             "main",
             "refs/heads/",
+            "refs/HEADS/main",
+            "refs/Tags/v1",
+            "refs/head\u{17f}/main",
             "refs/heads//a",
             "refs/heads/main.",
             "refs/heads/main ",

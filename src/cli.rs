@@ -5,7 +5,10 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 
 use crate::cloud::DiskKind;
-use crate::config::{VaultBackend, DEFAULT_BIND, DEFAULT_REPOS_DIR, DEFAULT_VAULT_FILE_ROOT};
+use crate::config::{
+    VaultBackend, DEFAULT_BIND, DEFAULT_MAX_PUSH_SIZE_MB, DEFAULT_REPOS_DIR,
+    DEFAULT_VAULT_FILE_ROOT,
+};
 use crate::identity::command::{AccessCommand, TeamCommand, TokenCommand, UserCommand};
 use crate::project::command::ProtectCommand;
 
@@ -53,6 +56,11 @@ pub struct Cli {
     /// names this flag and the environment variable.
     #[arg(long, global = true, value_name = "DIR")]
     pub worktree_root: Option<PathBuf>,
+
+    /// The largest push `serve` accepts, in MiB; 0 is no limit. A push is
+    /// stored on disk to be checked before the repository sees it.
+    #[arg(long, global = true, value_name = "MB", default_value_t = DEFAULT_MAX_PUSH_SIZE_MB)]
+    pub max_push_size_mb: u64,
 
     /// Which credential-vault backend to use: `file` (default) or `s3`.
     ///
