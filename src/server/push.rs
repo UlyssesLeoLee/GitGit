@@ -17,6 +17,7 @@ use crate::git::receive_pack;
 use crate::identity::Principal;
 use crate::project::git::{Git, ZERO_ID};
 use crate::project::push::{read_commands, Commands, Gate};
+use crate::project::rules::Settings;
 use crate::server::http::AppState;
 
 /// The directory of one push. Removed when the last user of it is done.
@@ -217,19 +218,15 @@ fn adopt_default(
     let store = &state.projects.store;
     let settings = store.settings(repo)?;
     let was = git.default_branch()?;
-    let rule = settings
-        .protected_branches
-        .iter()
-        .find(|r| Some(&r.pattern) == was.as_ref())
-        .filter(|_| !settings.branch(branch).is_protected());
-    if let Some(rule) = rule {
-        let mut rule = rule.clone();
-        rule.pattern = branch.to_string();
+    let missing = |s: &Settings| {
+        let rule = s.branch(was.as_deref()?).combined(branch)?;
+        (!s.branch(branch).is_protected()).then_some(rule)
+    };
+    if missing(&settings).is_some() {
         let what = format!("protected the new default branch {branch}");
         store.update_settings(&state.identity, who.name(), repo, None, &what, |s| {
-            if !s.branch(branch).is_protected() {
-                s.protected_branches.push(rule);
-            }
+            let rule = missing(s);
+            s.protected_branches.extend(rule);
             Ok(())
         })?;
     }

@@ -289,7 +289,18 @@ async fn push_to(s: &Server, name: &str, user: &str, spec: &str) -> (bool, Strin
 async fn the_first_branch_of_a_new_repository_is_protected_whatever_its_name() {
     for mode in BOTH {
         let s = Server::start(mode).await;
-        for (name, branch) in [("usual", "main"), ("other", "trunk")] {
+        for (name, branch) in [("usual", "main"), ("other", "trunk"), ("wide", "trunk")] {
+            if name == "wide" {
+                // The rule for the default branch need not name it.
+                new_repo(&s, name, "admin").await;
+                let (store, id) = (&s.state.projects.store, &s.state.identity);
+                store
+                    .update_settings(id, "admin", name, None, "t", |s| {
+                        s.protected_branches[0].pattern = "ma*".into();
+                        Ok(())
+                    })
+                    .unwrap();
+            }
             // A developer's own branch does not become the default one.
             let (ok, out) = push_to(&s, name, "dev", "main:wip").await;
             assert!(ok, "{out}");
