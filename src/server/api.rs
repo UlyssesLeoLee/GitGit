@@ -1020,7 +1020,7 @@ pub(crate) fn normalize_repo_name(raw: &str) -> std::result::Result<String, Resp
 
 /// `git show-ref` → list of `RefDto`. Captures stdout, splits lines.
 #[allow(clippy::result_large_err)]
-async fn run_show_ref(repo: &PathBuf) -> std::result::Result<Vec<RefDto>, Response> {
+async fn run_show_ref(repo: &std::path::Path) -> std::result::Result<Vec<RefDto>, Response> {
     let output = run_git(repo, &["show-ref"], "git show-ref", Some(1)).await?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let mut refs = Vec::new();
@@ -1038,7 +1038,7 @@ async fn run_show_ref(repo: &PathBuf) -> std::result::Result<Vec<RefDto>, Respon
 
 /// `git log --oneline -n <limit>` → list of `LogDto`.
 #[allow(clippy::result_large_err)]
-async fn run_log(repo: &PathBuf, limit: u32) -> std::result::Result<Vec<LogDto>, Response> {
+async fn run_log(repo: &std::path::Path, limit: u32) -> std::result::Result<Vec<LogDto>, Response> {
     let limit_str = limit.to_string();
     let output = run_git(
         repo,
@@ -1093,7 +1093,7 @@ fn read_head(refs: &crate::git::refs::Refs) -> CoreResult<(Option<String>, Optio
 /// bare repository.
 #[allow(clippy::result_large_err)]
 async fn run_git(
-    repo: &PathBuf,
+    repo: &std::path::Path,
     args: &[&str],
     label: &str,
     accept_empty_code: Option<i32>,

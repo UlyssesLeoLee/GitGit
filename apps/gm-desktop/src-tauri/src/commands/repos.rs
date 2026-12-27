@@ -329,7 +329,7 @@ fn dir_size_bytes(path: &Path) -> std::io::Result<u64> {
     Ok(total)
 }
 
-async fn read_refs(repo: &PathBuf) -> std::io::Result<Vec<RefEntry>> {
+async fn read_refs(repo: &Path) -> std::io::Result<Vec<RefEntry>> {
     let mut cmd = Command::new("git");
     cmd.arg("show-ref");
     cmd.arg("--dereference");
@@ -369,7 +369,7 @@ async fn read_refs(repo: &PathBuf) -> std::io::Result<Vec<RefEntry>> {
     Ok(entries)
 }
 
-async fn read_log(repo: &PathBuf, limit: usize) -> std::io::Result<Vec<CommitEntry>> {
+async fn read_log(repo: &Path, limit: usize) -> std::io::Result<Vec<CommitEntry>> {
     let fmt = "%H%x1f%h%x1f%an%x1f%ae%x1f%ad%x1f%s";
     let mut cmd = Command::new("git");
     cmd.arg("log");
