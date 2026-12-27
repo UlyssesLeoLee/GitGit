@@ -58,6 +58,35 @@ pub async fn create_bare_repo(config: &Config, name: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Create a bare repo that must **not** exist yet.
+///
+/// [`create_bare_repo`] is idempotent, which is right for a setup script
+/// and wrong for a caller who becomes the owner of what they create: they
+/// would take over a repository that is already there. The directory is
+/// claimed with `create_dir`, which fails if it exists, so the file system
+/// decides — two requests cannot both win, and on a case-insensitive one
+/// `Demo` cannot claim `demo`.
+pub async fn create_new_bare_repo(config: &Config, name: &str) -> Result<PathBuf> {
+    config.ensure_repos_dir()?;
+    let path = config.repo_path(name)?;
+    std::fs::create_dir(&path).map_err(|source| {
+        if source.kind() == std::io::ErrorKind::AlreadyExists {
+            GitGitError::Conflict(format!("repository `{name}` already exists"))
+        } else {
+            GitGitError::InitRepo {
+                path: path.clone(),
+                source,
+            }
+        }
+    })?;
+    if let Err(e) = crate::server::subprocess::git_init_bare(&path).await {
+        // This call made the directory, so nothing of anyone else's is in it.
+        let _ = std::fs::remove_dir_all(&path);
+        return Err(e);
+    }
+    Ok(path)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {

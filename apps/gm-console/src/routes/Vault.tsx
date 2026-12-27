@@ -18,19 +18,17 @@ export function Vault() {
 
   const items = query.data ?? [];
   if (items.length === 0) {
-    return <EmptyState title={t('vault.title')} description={t('vault.description')} icon="🔐" />;
+    return <EmptyState title={t('vault.title')} description={t('vault.description')} />;
   }
 
   return (
     <section aria-labelledby="vault-title" className="space-y-6">
       <header>
-        <h1 id="vault-title" className="text-2xl font-semibold tracking-tight">
-          {t('vault.title')}
-        </h1>
-        <p className="text-sm text-slate-500 dark:text-slate-400">{t('vault.description')}</p>
-        <p className="text-xs text-slate-400">{t('vault.keyCount', [items.length])}</p>
+        <h1 id="vault-title">{t('vault.title')}</h1>
+        <p className="mt-2 text-sm text-slate-700 dark:text-slate-300">{t('vault.description')}</p>
+        <p className="badge-neutral mt-3">{t('vault.keyCount', [items.length])}</p>
       </header>
-      <ul role="list" aria-label={t('vault.title')} className="space-y-2">
+      <ul role="list" aria-label={t('vault.title')} className="space-y-4">
         {items.map((k) => (
           <li key={k.key}>
             <Link

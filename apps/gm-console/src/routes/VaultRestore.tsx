@@ -54,18 +54,18 @@ export function VaultRestore() {
     return <ErrorState error={versions.error} onRetry={() => versions.refetch()} />;
 
   if (list.length === 0) {
-    return <EmptyState title={t('vault.title')} description={t('vault.noVersions')} icon="?" />;
+    return <EmptyState title={t('vault.title')} description={t('vault.noVersions')} />;
   }
 
   return (
     <section aria-labelledby="vault-restore-title" className="space-y-6">
       <header>
-        <h1 id="vault-restore-title" className="font-mono text-2xl font-semibold">
+        <h1 id="vault-restore-title" className="comic-name text-2xl">
           {decoded} — {t('vault.restore.title')}
         </h1>
         <button
           type="button"
-          className="btn-ghost mt-2"
+          className="btn-secondary mt-4 px-3 py-1"
           onClick={() => navigate(`/vault/${encodeURIComponent(decoded)}`)}
         >
           ← {t('app.actions.back')}
@@ -86,7 +86,7 @@ export function VaultRestore() {
             onChange={(e) =>
               navigate(`/vault/${encodeURIComponent(decoded)}/restore?target=${e.target.value}`)
             }
-            className="select"
+            className="input"
           >
             {list.map((v) => (
               <option key={v.version} value={v.version}>

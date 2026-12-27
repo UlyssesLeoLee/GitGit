@@ -1,6 +1,7 @@
 # ADR-0027：协作层 —— 把「像 GitLab/GitHub 那样」拆成车道
 
 - 状态：**已接受**（2026-12-02）
+- **部分被取代**（2026-12-25）：§4 与 §5 中「不追平 GitLab 的全部功能」由 [ADR-0030](0030-gitlab-full-parity-scope.md) 取代，范围改为全部；C0 的权限模型见 [ADR-0031](0031-identity-and-permission-model.md)。车道与依赖仍然有效。
 - 相关：ADR-0024（冲突仲裁）、ADR-0025（云盘）、ADR-0026（git 逻辑原生化）、ADR-0021/0022（凭据 vault）
 - 影响范围：`src/server/`、`src/repo/`、`apps/gm-console/`、`apps/gm-desktop/`、新目录 `src/identity/`、`src/collaboration/` 等
 

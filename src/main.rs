@@ -23,6 +23,7 @@ use gitgit::config::{
     S3_KEY_PREFIX_UNSET, S3_REGION_ENV, S3_SECRET_KEY_ENV, VAULT_BACKEND_ENV, WORKTREE_ROOT_ENV,
 };
 use gitgit::error::GitGitError;
+use gitgit::identity::command as identity;
 use gitgit::server::vault::{FileVault, S3Vault, VaultError};
 use gitgit::server::vault_versioned::VersionedVault;
 use gitgit::server::AppState;
@@ -95,6 +96,8 @@ fn build_config(cli: &Cli) -> anyhow::Result<Config> {
         _ => cli.vault_file_root.clone(),
     };
     let mut config = Config::new(cli.bind.clone(), cli.repos_dir.clone(), vault_file_root);
+
+    config.max_push_bytes = cli.max_push_size_mb.saturating_mul(1024 * 1024);
 
     // Where the working trees live.
     //
@@ -296,9 +299,32 @@ async fn run_serve(config: Config) -> anyhow::Result<()> {
 }
 
 async fn run_init_repo(config: &Config, name: &str) -> anyhow::Result<()> {
+    let is_new = !config.repo_path(name)?.exists();
     let path = repo::create_bare_repo(config, name).await?;
+    if is_new {
+        // Whatever an earlier repository of this name left behind must not
+        // open the new one.
+        let stem = name.strip_suffix(".git").unwrap_or(name);
+        identity_store(config).register_repo("(cli)", stem, None)?;
+        let default = gitgit::project::git::Git::open(&path)?.default_branch()?;
+        gitgit::project::ProjectStore::for_repos_dir(&config.repos_dir)
+            .register(stem, default.as_deref())?;
+    }
     println!("created bare repo at {}", path.display());
     Ok(())
+}
+
+fn identity_store(config: &Config) -> gitgit::identity::IdentityStore {
+    gitgit::identity::IdentityStore::for_repos_dir(&config.repos_dir)
+}
+
+/// The bootstrap administrator's name, which no user may take.
+fn admin_user_name() -> String {
+    std::env::var(gitgit::config::ADMIN_USER_ENV)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| gitgit::config::DEFAULT_ADMIN_USER.to_string())
 }
 
 fn run_list(config: &Config) -> anyhow::Result<()> {
@@ -788,6 +814,11 @@ async fn run_gitremote(config: &Config, sub: GitremoteCommand) -> anyhow::Result
     }
 }
 
+fn print_result(result: gitgit::error::Result<String>) -> anyhow::Result<()> {
+    println!("{}", result?);
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     init_tracing();
@@ -798,6 +829,25 @@ async fn main() -> anyhow::Result<()> {
         Command::Serve => run_serve(config).await,
         Command::InitRepo { name } => run_init_repo(&config, &name).await,
         Command::List => run_list(&config),
+        Command::User(sub) => print_result(identity::run_user(
+            &identity_store(&config),
+            &admin_user_name(),
+            sub,
+        )),
+        Command::Token(sub) => print_result(identity::run_token(&identity_store(&config), sub)),
+        Command::Team(sub) => print_result(identity::run_team(&identity_store(&config), sub)),
+        Command::Access(sub) => {
+            print_result(identity::run_access(&identity_store(&config), &config, sub))
+        }
+        Command::Protect(sub) => print_result(gitgit::project::command::run_protect(
+            &gitgit::project::ProjectStore::for_repos_dir(&config.repos_dir),
+            &identity_store(&config),
+            &config,
+            sub,
+        )),
+        Command::Audit { limit } => {
+            print_result(identity::run_audit(&identity_store(&config), limit))
+        }
         Command::Key(sub) => run_key(&config, sub).await,
         Command::Gitai(sub) => run_gitai(sub).await,
         Command::Gitremote(sub) => run_gitremote(&config, sub).await,

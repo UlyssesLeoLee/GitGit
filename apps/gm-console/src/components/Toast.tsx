@@ -2,13 +2,10 @@ import { useToastsStore } from '@/stores/toasts';
 import clsx from 'clsx';
 
 const KIND_CLASSES: Record<string, string> = {
-  success:
-    'border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-100',
-  error:
-    'border-rose-300 bg-rose-50 text-rose-900 dark:border-rose-700 dark:bg-rose-950/50 dark:text-rose-100',
-  info: 'border-slate-300 bg-white text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100',
-  warning:
-    'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-100',
+  success: 'bg-[#6ce8a2] text-ink',
+  error: 'bg-[#ff9a8c] text-ink',
+  info: 'bg-white text-ink',
+  warning: 'bg-hero-yellow text-ink',
 };
 
 /**
@@ -28,7 +25,7 @@ export function Toasts() {
         <div
           key={t.id}
           className={clsx(
-            'pointer-events-auto animate-slide-up rounded-md border p-3 shadow-md',
+            'pointer-events-auto ink animate-slide-up rounded-2xl p-3 font-bold shadow-[4px_4px_0_var(--ink)]',
             KIND_CLASSES[t.kind] ?? KIND_CLASSES.info,
           )}
           role={t.kind === 'error' ? 'alert' : 'status'}
@@ -39,7 +36,7 @@ export function Toasts() {
               type="button"
               onClick={() => dismiss(t.id)}
               aria-label="Dismiss notification"
-              className="text-xs opacity-70 hover:opacity-100"
+              className="text-lg font-black leading-none"
             >
               ×
             </button>
