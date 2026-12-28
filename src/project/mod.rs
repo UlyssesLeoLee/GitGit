@@ -15,10 +15,12 @@ use serde::Serialize;
 use crate::config::validate_repo_name;
 use crate::error::{GitGitError, Result};
 use crate::identity::{now_unix_ms, IdentityStore, Principal};
+use crate::lfs::LfsStore;
 
 pub mod codeowners;
 pub mod command;
 pub mod diff;
+pub mod files;
 pub mod git;
 pub mod mr;
 pub mod push;
@@ -46,6 +48,11 @@ impl ProjectStore {
     fn dir(&self, repo: &str) -> Result<PathBuf> {
         validate_repo_name(repo)?;
         Ok(self.root.join("projects").join(repo))
+    }
+
+    /// The large files of a repository, and its file locks.
+    pub fn lfs(&self, repo: &str) -> Result<LfsStore> {
+        Ok(LfsStore::new(self.dir(repo)?.join("lfs")))
     }
 
     /// A new directory for one push being checked.
@@ -169,7 +176,7 @@ impl ProjectStore {
     }
 }
 
-fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     let raw = match std::fs::read(path) {
         Ok(raw) => raw,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -180,7 +187,7 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
         .map_err(|e| GitGitError::Identity(format!("{} is not readable: {e}", path.display())))
 }
 
-fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let body = serde_json::to_vec_pretty(value)
         .map_err(|e| GitGitError::Identity(format!("serialize: {e}")))?;
     let tmp = path.with_extension("json.tmp");

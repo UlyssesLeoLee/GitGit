@@ -49,11 +49,20 @@ describe('Sidebar', () => {
     const links = within(project).getAllByRole('link');
     expect(links.map((l) => l.getAttribute('href'))).toEqual([
       '/repos/my%20repo',
+      '/repos/my%20repo/files',
       '/repos/my%20repo/merge_requests',
+      '/repos/my%20repo/large_files',
       '/repos/my%20repo/members',
       '/repos/my%20repo/settings',
     ]);
-    expect(links.map((l) => l.getAttribute('aria-current'))).toEqual([null, 'page', null, null]);
+    expect(links.map((l) => l.getAttribute('aria-current'))).toEqual([
+      null,
+      null,
+      'page',
+      null,
+      null,
+      null,
+    ]);
   });
 
   it('marks the repos link as the current page at the root', () => {

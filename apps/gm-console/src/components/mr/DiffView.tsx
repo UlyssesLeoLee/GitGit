@@ -3,6 +3,9 @@ import clsx from 'clsx';
 import { projects } from '@/api';
 import type { DiffLine, FileDiff, Side } from '@/api/projects';
 import { useTranslate } from '@/i18n/runtime';
+import { Compare } from '@/components/media/Compare';
+import { Preview } from '@/components/media/Preview';
+import { formatBytes } from '@/lib/format';
 import { CommentForm } from './CommentForm';
 import { ThreadCard } from './ThreadCard';
 import { useMr } from './context';
@@ -19,11 +22,54 @@ function anchor(line: DiffLine): { side: Side; line: number } | null {
   return null;
 }
 
-function FileCard({ file, commentable }: { file: FileDiff; commentable: boolean }) {
+interface Commits {
+  base: string;
+  head: string;
+}
+
+/** A file whose lines say nothing: shown as what it is, once asked for. */
+function MediaChange({ file, commits }: { file: FileDiff; commits: Commits }) {
+  const t = useTranslate();
+  const { repo } = useMr();
+  const [open, setOpen] = useState(false);
+  const { old_blob: old, new_blob: now } = file;
+  const before = old && { commit: commits.base, path: file.old_path, blob: old };
+  const after = now && { commit: commits.head, path: file.new_path, blob: now };
+  const one = after ?? before;
+  return (
+    <div className="space-y-3 p-3 text-sm">
+      <div className="flex flex-wrap items-center gap-3">
+        <span>{t(old?.lfs || now?.lfs ? 'files.large' : 'mr.binary')}</span>
+        <span className="font-mono text-xs">
+          {[before, after].map((f) => (f ? formatBytes(f.blob.size) : '—')).join(' → ')}
+        </span>
+        {one ? (
+          <button type="button" className="btn-secondary" onClick={() => setOpen(!open)}>
+            {t(open ? 'mr.hide' : before && after ? 'files.compare' : 'files.preview')}
+          </button>
+        ) : null}
+      </div>
+      {open && before && after ? <Compare repo={repo} before={before} after={after} /> : null}
+      {open && one && !(before && after) ? <Preview repo={repo} file={one} /> : null}
+    </div>
+  );
+}
+
+function FileCard({
+  file,
+  commits,
+  commentable,
+}: {
+  file: FileDiff;
+  commits: Commits | undefined;
+  commentable: boolean;
+}) {
   const t = useTranslate();
   const { repo, mr, act } = useMr();
   const [open, setOpen] = useState(true);
   const [writing, setWriting] = useState<string | null>(null);
+  // The lines of a pointer are about where the content is, not about it.
+  const media = Boolean(commits && (file.binary || file.old_blob?.lfs || file.new_blob?.lfs));
 
   const threadsAt = (line: DiffLine) =>
     commentable
@@ -48,15 +94,22 @@ function FileCard({ file, commentable }: { file: FileDiff; commentable: boolean 
           {file.old_path === file.new_path ? file.new_path : `${file.old_path} → ${file.new_path}`}
         </span>
         <span className="badge-neutral">{t(`mr.fileStatus.${file.status}`)}</span>
-        <span className="text-xs text-emerald-700 dark:text-emerald-400">+{file.additions}</span>
-        <span className="text-xs text-rose-700 dark:text-rose-400">−{file.deletions}</span>
+        {media ? null : (
+          <>
+            <span className="text-xs text-emerald-700 dark:text-emerald-400">
+              +{file.additions}
+            </span>
+            <span className="text-xs text-rose-700 dark:text-rose-400">−{file.deletions}</span>
+          </>
+        )}
       </button>
-      {open && (file.binary || file.truncated) ? (
+      {open && commits && media ? <MediaChange file={file} commits={commits} /> : null}
+      {open && !media && (file.binary || file.truncated) ? (
         <p className="p-3 text-sm text-slate-500 dark:text-slate-400">
           {file.binary ? t('mr.binary') : t('mr.tooLarge')}
         </p>
       ) : null}
-      {open && file.hunks.length > 0 ? (
+      {open && !media && file.hunks.length > 0 ? (
         <div className="overflow-x-auto">
           <table className="w-full border-collapse font-mono text-xs">
             <tbody>
@@ -147,13 +200,22 @@ function FileCard({ file, commentable }: { file: FileDiff; commentable: boolean 
 }
 
 /** `commentable` is false for an earlier version: its lines are history. */
-export function DiffView({ files, commentable }: { files: FileDiff[]; commentable: boolean }) {
+export function DiffView({
+  files,
+  commits,
+  commentable,
+}: {
+  files: FileDiff[];
+  commits?: Commits;
+  commentable: boolean;
+}) {
   return (
     <div className="space-y-4">
       {files.map((file) => (
         <FileCard
           key={`${file.old_path}\0${file.new_path}`}
           file={file}
+          commits={commits}
           commentable={commentable}
         />
       ))}

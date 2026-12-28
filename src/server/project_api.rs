@@ -118,7 +118,7 @@ struct PutSettings {
 }
 
 /// Replace one section: `protected_branches`, `protected_tags`,
-/// `push_rules` or `merge_requests`.
+/// `push_rules`, `merge_requests` or `lfs`.
 async fn put_settings(
     State(state): State<AppState>,
     Extension(who): Extension<Principal>,
@@ -148,6 +148,7 @@ async fn put_settings(
                 "protected_tags" => s.protected_tags = read(body.value)?,
                 "push_rules" => s.push_rules = read(body.value)?,
                 "merge_requests" => s.merge_requests = read(body.value)?,
+                "lfs" => s.lfs = read(body.value)?,
                 other => {
                     return Err(GitGitError::NotFound(format!("settings section `{other}`")));
                 }

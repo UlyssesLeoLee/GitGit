@@ -20,6 +20,7 @@ pub mod config;
 pub mod error;
 pub mod git;
 pub mod identity;
+pub mod lfs;
 pub mod objectstore;
 pub mod project;
 pub mod remote;

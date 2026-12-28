@@ -5,6 +5,7 @@
 //!   * `GET  /info/refs?service=git-receive-pack`   — advertise refs (write)
 //!   * `POST /git-upload-pack`                      — fetch / clone body
 //!   * `POST /git-receive-pack`                     — push body
+//!   * `/info/lfs/…`                                — large files, see `lfs`
 //!
 //! Every one of them is authorised first, by `authorize_git` (ADR-0031): a
 //! fetch needs to be allowed to read the repository and a push to write it.
@@ -33,6 +34,7 @@ use crate::project::service::Projects;
 use crate::project::ProjectStore;
 use crate::server::access;
 use crate::server::auth::AdminCredentialStore;
+use crate::server::media::Tickets;
 use crate::server::smart::announce_frame;
 use crate::server::subprocess::{await_success, git_stateless_rpc};
 use crate::server::vault_versioned::VersionedVault;
@@ -114,6 +116,8 @@ pub struct AppState {
     pub identity: IdentityStore,
     /// Branch rules and merge requests (ADR-0032).
     pub projects: Projects,
+    /// Addresses a browser may read files at for a while.
+    pub tickets: Arc<Tickets>,
     /// Which upload-pack answers a fetch ✓ — git's binary ✓ or this
     /// repository's own ✓.
     ///
@@ -158,6 +162,7 @@ impl AppState {
             config: Arc::new(config),
             vault,
             admin,
+            tickets: Arc::new(Tickets::default()),
             upload_pack: ProtocolMode::default(),
             receive_pack: ProtocolMode::default(),
         }
@@ -191,7 +196,12 @@ impl AppState {
 pub fn build_router(state: AppState) -> Router {
     let api = crate::server::api::build_api_router(state.clone());
     Router::new()
-        .route("/repos/*key", get(handle_repo_any).post(handle_repo_any))
+        .route(
+            "/repos/*key",
+            get(handle_repo_any)
+                .post(handle_repo_any)
+                .put(handle_repo_any),
+        )
         .nest("/api", api)
         .with_state(state)
 }
@@ -297,6 +307,9 @@ async fn handle_repo_any(
             "expected /repos/<name>.git/<endpoint>, got /repos/{key}"
         ));
     };
+    if let Some(rest) = tail.strip_prefix("info/lfs/") {
+        return crate::server::lfs::handle(&state, name, rest, request).await;
+    }
     match (request.method().as_str(), tail) {
         ("GET", "info/refs") => {
             // Extract the `service` query parameter manually so a missing

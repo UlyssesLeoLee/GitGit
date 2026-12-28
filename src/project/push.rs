@@ -5,6 +5,7 @@ use std::io::Read;
 
 use crate::error::{GitGitError, Result};
 use crate::identity::{Directory, Principal, Role};
+use crate::lfs::{inspect, FileLock, LfsStore};
 
 use super::codeowners::CodeOwners;
 use super::git::{is_oid, split_nul, Git, ZERO_ID};
@@ -153,6 +154,7 @@ pub struct Gate<'a> {
     pub directory: &'a Directory,
     pub who: &'a Principal,
     pub repo: &'a str,
+    pub lfs: &'a LfsStore,
 }
 
 impl Gate<'_> {
@@ -277,7 +279,12 @@ impl Gate<'_> {
     /// Whether [`Self::check_contents`] would look at anything.
     pub fn needs_objects(&self, updates: &[RefUpdate]) -> bool {
         let rules = &self.settings.push_rules;
-        let any_rule = rules.read_commits() || rules.read_files() || rules.max_file_size_mb > 0;
+        let any_rule = rules.read_commits()
+            || rules.read_files()
+            || rules.max_file_size_mb > 0
+            // A pointer to nothing and a change to a locked file can be in
+            // any commit.
+            || self.settings.lfs.enabled;
         updates.iter().filter(|u| u.new.is_some()).any(|u| {
             let Some(branch) = u.name.strip_prefix("refs/heads/") else {
                 return any_rule;
@@ -311,7 +318,61 @@ impl Gate<'_> {
             return Ok(());
         }
         self.check_commits(git, &new)?;
-        self.check_files(git, &new)
+        self.check_files(git, &new)?;
+        if self.settings.lfs.enabled {
+            let locks = self.locks_of_others()?;
+            if !locks.is_empty() {
+                let paths = new_paths(git, &new, false)?;
+                self.check_locks(&locks, &paths)?;
+            }
+            self.check_pointers(git, &new)?;
+        }
+        Ok(())
+    }
+
+    fn locks_of_others(&self) -> Result<Vec<FileLock>> {
+        let mut locks = self.lfs.locks()?;
+        locks.retain(|l| l.owner != self.who.name());
+        Ok(locks)
+    }
+
+    /// Whether `paths` may be changed: nobody else has locked one.
+    pub fn check_unlocked(&self, paths: &[String]) -> Result<()> {
+        if !self.settings.lfs.enabled {
+            return Ok(());
+        }
+        self.check_locks(&self.locks_of_others()?, paths)
+    }
+
+    fn check_locks(&self, locks: &[FileLock], paths: &[String]) -> Result<()> {
+        match locks.iter().find(|l| paths.contains(&l.path)) {
+            Some(l) => Err(refused(format!("`{}` is locked by `{}`", l.path, l.owner))),
+            None => Ok(()),
+        }
+    }
+
+    /// Every new pointer names content that is here. Without this, a push
+    /// that forgot the content looks fine until somebody else needs it.
+    fn check_pointers(&self, git: &Git, new: &[&str]) -> Result<()> {
+        let mut args = vec!["rev-list", "--objects"];
+        args.extend(new);
+        args.extend(["--not", "--all"]);
+        let raw = git.run(&args)?;
+        let text = String::from_utf8_lossy(&raw);
+        let objects: Vec<(&str, &str)> = text.lines().filter_map(|l| l.split_once(' ')).collect();
+        let ids: Vec<&str> = objects.iter().map(|(id, _)| *id).collect();
+        let found = inspect(git, &ids)?;
+        for (id, path) in objects {
+            let Some(pointer) = found.get(id).and_then(|i| i.pointer.as_ref()) else {
+                continue;
+            };
+            if !self.lfs.has(pointer)? {
+                return Err(refused(format!(
+                    "the content of the large file `{path}` was not uploaded; run `git lfs push --all <remote>` and push again"
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// A direct push may only touch paths the pusher owns.

@@ -15,6 +15,13 @@ const Home = lazy(() => import('./routes/Home').then((m) => ({ default: m.Home }
 const RepoDetail = lazy(() =>
   import('./routes/RepoDetail').then((m) => ({ default: m.RepoDetail })),
 );
+const Files = lazy(() => import('./routes/Files').then((m) => ({ default: m.Files })));
+const FileDetail = lazy(() =>
+  import('./routes/FileDetail').then((m) => ({ default: m.FileDetail })),
+);
+const LargeFiles = lazy(() =>
+  import('./routes/LargeFiles').then((m) => ({ default: m.LargeFiles })),
+);
 const MergeRequests = lazy(() =>
   import('./routes/MergeRequests').then((m) => ({ default: m.MergeRequests })),
 );
@@ -77,6 +84,12 @@ export function App() {
               <Routes>
                 <Route path="/" element={<Topbar title="nav.repositories" />} />
                 <Route path="/repos/:name" element={<RepoCrumbs />} />
+                <Route path="/repos/:name/files" element={<RepoCrumbs page="nav.files" />} />
+                <Route path="/repos/:name/files/view" element={<RepoCrumbs page="nav.files" />} />
+                <Route
+                  path="/repos/:name/large_files"
+                  element={<RepoCrumbs page="nav.largeFiles" />}
+                />
                 <Route
                   path="/repos/:name/merge_requests"
                   element={<RepoCrumbs page="nav.mergeRequests" />}
@@ -146,6 +159,30 @@ export function App() {
                   element={
                     <ErrorBoundary scope="route:repo-detail">
                       <RepoDetail />
+                    </ErrorBoundary>
+                  }
+                />
+                <Route
+                  path="/repos/:name/files"
+                  element={
+                    <ErrorBoundary scope="route:files">
+                      <Files />
+                    </ErrorBoundary>
+                  }
+                />
+                <Route
+                  path="/repos/:name/files/view"
+                  element={
+                    <ErrorBoundary scope="route:file">
+                      <FileDetail />
+                    </ErrorBoundary>
+                  }
+                />
+                <Route
+                  path="/repos/:name/large_files"
+                  element={
+                    <ErrorBoundary scope="route:large-files">
+                      <LargeFiles />
                     </ErrorBoundary>
                   }
                 />

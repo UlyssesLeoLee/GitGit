@@ -162,6 +162,7 @@ fn check(
         directory: &directory,
         who,
         repo,
+        lfs: &state.projects.store.lfs(repo)?,
     };
     let mut verdict = gate.check_names(&commands.updates);
     if verdict.is_ok() && gate.needs_objects(&commands.updates) {

@@ -259,6 +259,25 @@ gitgit protect tag demo 'v*' --create maintainer
 
 推送规则、审批规则、合并方式在控制台的「规则」页设置，合并请求在「合并请求」页。
 
+视频、音频、3D 与其他大文件（Git LFS，设计见 [ADR-0033](docs/adr/0033-large-files-and-media-versions.md)）。在工作副本里运行一次：
+
+```bash
+git lfs install
+git lfs track "*.mp4" "*.mov" "*.wav"
+git lfs track --lockable "*.blend" "*.fbx" "*.glb"   # 编辑前先 git lfs lock <文件>
+git add .gitattributes
+```
+
+之后照常提交和推送。控制台的「文件」页可以预览、查看历史并对比任意两个版本，「大文件」页列出用量与锁。
+
+```bash
+gitgit lfs usage demo             # 占用的空间
+gitgit lfs prune demo             # 列出不再被引用的内容；加 --delete 才会删除
+```
+
+> 快照**不包含**大文件的内容，请另外备份 `<repos-dir>/.gitgit/`。
+> 放在 HTTPS 反向代理后面时，代理要传 `X-Forwarded-Proto` 与原来的 `Host`，否则客户端会拿到 `http://` 的地址。
+
 顶层参数：`--bind`（默认 `127.0.0.1:8080`，仅本机；需要局域网访问时显式传 `--bind 0.0.0.0:8080`）、`--repos-dir`、`--vault-file-root`、`--max-push-size-mb`（单次推送的上限，默认 2048，`0` 为不限；超出返回 413）。
 
 ### HTTP API

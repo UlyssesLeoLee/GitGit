@@ -3,8 +3,14 @@
 pub mod access;
 pub mod api;
 pub mod auth;
+mod files_api;
 pub mod http;
 mod identity_api;
+mod lfs;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod lfs_tests;
+pub mod media;
 mod project_api;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
