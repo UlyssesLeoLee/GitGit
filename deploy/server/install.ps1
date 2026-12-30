@@ -201,22 +201,24 @@ function Install-GitGitServer {
             if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) { Start-ScheduledTask -TaskName $name }
             else { Start-Process $conhost -ArgumentList $arguments -WorkingDirectory $data -WindowStyle Hidden }
         }
-        & $start
-        $up = $false
-        foreach ($i in 1..30) {
-            try {
-                Invoke-RestMethod "$url/api/health" -TimeoutSec 5 | Out-Null
-                $up = $true
-                break
+        $healthy = {
+            foreach ($i in 1..30) {
+                try {
+                    Invoke-RestMethod "$url/api/health" -TimeoutSec 5 | Out-Null
+                    return $true
+                }
+                catch { Start-Sleep -Seconds 1 }
             }
-            catch { Start-Sleep -Seconds 1 }
+            $false
         }
-        if (-not $up) {
+        & $start
+        if (-not (& $healthy)) {
             if (-not (Test-Path -LiteralPath "$app.old")) { throw "GitGit did not start on $listen; see $data\server.log" }
             & $stop
             Remove-Item -LiteralPath $app -Recurse -Force
             Move-Item -LiteralPath "$app.old" $app
             & $start
+            if (-not (& $healthy)) { throw "neither the new version nor the old one starts; see $data\server.log" }
             throw "the new version did not start, so the old one is back; see $data\server.log"
         }
         if (Test-Path -LiteralPath "$app.old") { Remove-Item -LiteralPath "$app.old" -Recurse -Force }

@@ -86,4 +86,4 @@ git.example.com {
 - **备份**：停掉服务，复制整个数据目录和设置文件。大文件和文件锁也在数据目录里。
 - **卸载**：`install.sh` 加 `--uninstall`，`install.ps1` 加 `-Uninstall`。只删程序，数据和设置会留下。
 
-安装脚本会核对下载文件的 SHA-256。指定版本用 `--version v0.4.0` 或 `-Version v0.4.0`；内网可以把发布页的文件放到自己的服务器，用环境变量 `GITGIT_DOWNLOAD_URL` 指过去。
+安装脚本会核对下载文件的 SHA-256。指定版本用 `--version v0.4.0` 或 `-Version v0.4.0`；内网可以把发布页的文件放到自己的服务器，用环境变量 `GITGIT_DOWNLOAD_URL` 指过去（配合 `sudo` 时写成 `sudo env GITGIT_DOWNLOAD_URL=… sh`）。

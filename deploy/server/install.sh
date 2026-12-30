@@ -263,6 +263,8 @@ EnvironmentFile=$conf
 WorkingDirectory=$data
 ExecStart="$app/bin/gitgit" serve
 Restart=on-failure
+# At the usual tenth of a second systemd soon gives up for good.
+RestartSec=2
 $own
 
 [Install]
@@ -340,6 +342,7 @@ install() {
                 rm -rf "$app"
                 mv "$app.old" "$app"
                 start_service
+                healthy || die "neither the new version nor the old one starts; see: $(logs)"
                 die "the new version did not start, so the old one is back; see: $(logs)"
             fi
             die "GitGit did not start on $bind; see: $(logs)"

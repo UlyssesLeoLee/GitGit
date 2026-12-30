@@ -175,7 +175,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
-          get() { curl -fsSL "$GITGIT_DOWNLOAD_URL/install.sh" | sudo -E sh -s -- "$@"; }
+          get() { curl -fsSL "$GITGIT_DOWNLOAD_URL/install.sh" | sudo env GITGIT_DOWNLOAD_URL="$GITGIT_DOWNLOAD_URL" sh -s -- "$@"; }
           get --bind 127.0.0.1:8090
           GITGIT='sudo gitgit' REPO=one bash deploy/server/smoke.sh
           sudo grep ADMIN_PASS /etc/gitgit/gitgit.env > before
@@ -191,11 +191,11 @@ jobs:
           rm bad/gitgit-server/console/index.html
           cp release/* bad/ && tar -czf bad/gitgit-server-"$(uname -m)"-unknown-linux-musl.tar.gz -C bad gitgit-server
           (cd bad && sha256sum gitgit-server-*.* > gitgit-server-SHA256SUMS)
-          if GITGIT_DOWNLOAD_URL=file://$PWD/bad sudo -E sh release/install.sh; then exit 1; fi
+          if sudo env GITGIT_DOWNLOAD_URL="file://$PWD/bad" sh release/install.sh; then exit 1; fi
           curl -fsS "$URL/" | grep -q 'id="root"'
           # Nor does a file that is not the one that was published.
           echo x >> bad/gitgit-server-"$(uname -m)"-unknown-linux-musl.tar.gz
-          GITGIT_DOWNLOAD_URL=file://$PWD/bad sudo -E sh release/install.sh 2>&1 | tee log || true
+          sudo env GITGIT_DOWNLOAD_URL="file://$PWD/bad" sh release/install.sh 2>&1 | tee log || true
           grep -q 'checksum is wrong' log
           get --uninstall
           if curl -fsS "$URL/api/health"; then exit 1; fi
