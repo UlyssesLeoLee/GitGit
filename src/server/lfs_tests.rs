@@ -234,6 +234,91 @@ async fn locked_file(mode: ProtocolMode) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_lock_waits_for_the_pushes_that_were_checked_before_it() {
+    let s = Server::start(ProtocolMode::Git).await;
+    // git asks this hook after the push was checked and before it updates
+    // the branch.
+    let hooks = s.state.config.repo_path(REPO).unwrap().join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("update");
+    let wait = "#!/bin/sh\n: > asked\ni=0\nwhile [ ! -e go ] && [ $i -lt 60 ]; do sleep 1; i=$((i+1)); done\n";
+    std::fs::write(&hook, wait).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let bare = hooks.parent().unwrap().to_path_buf();
+
+    s.commit("two", &[("a.txt", "two")]);
+    let to = url(&s, "max");
+    let push = ["push", "-q", &to, "main"];
+    let body = json!({ "path": "a.txt" });
+    let lock = async {
+        while !bare.join("asked").exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let lock = s.api("dev", "POST", "/locks", body);
+        tokio::pin!(lock);
+        let short = std::time::Duration::from_millis(500);
+        let early = tokio::time::timeout(short, &mut lock).await;
+        assert!(early.is_err(), "locked during a push");
+        std::fs::write(bare.join("go"), "").unwrap();
+        lock.await
+    };
+    let limit = std::time::Duration::from_secs(120);
+    let both = async { tokio::join!(git(&s.work, &push), lock) };
+    let ((ok, out), (status, _)) = tokio::time::timeout(limit, both).await.unwrap();
+    assert!(ok, "{out}");
+    assert_eq!(status, 200);
+
+    // The next push is checked against it.
+    s.commit("three", &[("a.txt", "three")]);
+    let (ok, out) = git(&s.work, &push).await;
+    assert!(!ok && out.contains("`a.txt` is locked by `dev`"), "{out}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merge_is_a_version_only_where_it_resolved_something() {
+    let s = Server::start(ProtocolMode::Git).await;
+    let write = |text: &str| std::fs::write(s.work.join("a.txt"), text).unwrap();
+    s.git(&["checkout", "-q", "-b", "side"]);
+    s.commit("side", &[("a.txt", "side")]);
+    s.git(&["checkout", "-q", "main"]);
+    s.commit("ours", &[("a.txt", "ours")]);
+    git(&s.work, &["merge", "-q", "side"]).await;
+    write("both");
+    s.git(&["commit", "-q", "-a", "-m", "resolved"]);
+    // Merges that only took what one side had.
+    for i in 0..4 {
+        s.git(&["checkout", "-q", "-b", &format!("b{i}")]);
+        s.commit("elsewhere", &[(&format!("b{i}.txt"), "b")]);
+        s.git(&["checkout", "-q", "main"]);
+        s.git(&["merge", "-q", "--no-ff", "-m", "merged", &format!("b{i}")]);
+    }
+    s.push_ok("max", "main").await;
+
+    let mut seen = Vec::new();
+    for skip in 0..4 {
+        let at = format!("/versions?path=a.txt&limit=1&skip={skip}");
+        let page = s.ok("rep", "GET", &at, Value::Null).await;
+        assert_eq!(page["more"], skip < 3, "{page}");
+        let v = &page["versions"][0];
+        let subject = v["subject"].as_str().unwrap().to_string();
+        seen.push((subject, v["blob"]["size"].as_u64().unwrap()));
+    }
+    assert_eq!(seen[0], ("resolved".to_string(), 4));
+    assert_eq!(seen[3].0, "base");
+    seen[1..3].sort();
+    assert_eq!((seen[1].0.as_str(), seen[2].0.as_str()), ("ours", "side"));
+
+    for skip in ["10001", "18446744073709551615"] {
+        let at = format!("/versions?path=a.txt&skip={skip}");
+        assert_eq!(s.api("rep", "GET", &at, Value::Null).await.0, 400);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_large_file_addresses_ask_who_is_there() {
     let s = Server::start(ProtocolMode::Git).await;
     let base = format!("/repos/{REPO}.git/info/lfs");

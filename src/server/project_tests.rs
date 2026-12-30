@@ -23,7 +23,7 @@ pub(super) struct Server {
     pub(super) state: AppState,
     pub(super) root: PathBuf,
     pub(super) port: u16,
-    work: PathBuf,
+    pub(super) work: PathBuf,
 }
 
 impl Drop for Server {

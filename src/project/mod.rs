@@ -66,16 +66,37 @@ impl ProjectStore {
     }
 
     pub fn lock(&self, repo: &str) -> Result<RepoLock> {
+        let file = self.lock_file(repo, "lock")?;
+        file.lock()?;
+        Ok(RepoLock(file))
+    }
+
+    /// Held by a push from its first check until its references are
+    /// updated. Pushes share it, and it is not [`Self::lock`]: a long push
+    /// holds up neither the console nor other pushes.
+    pub fn pushing(&self, repo: &str) -> Result<RepoLock> {
+        let file = self.lock_file(repo, "pushes")?;
+        file.lock_shared()?;
+        Ok(RepoLock(file))
+    }
+
+    /// Waits for the pushes under way and keeps new ones waiting. Take it
+    /// **before** [`Self::lock`], as a push does.
+    pub fn no_pushes(&self, repo: &str) -> Result<RepoLock> {
+        let file = self.lock_file(repo, "pushes")?;
+        file.lock()?;
+        Ok(RepoLock(file))
+    }
+
+    fn lock_file(&self, repo: &str, name: &str) -> Result<File> {
         let dir = self.dir(repo)?;
         std::fs::create_dir_all(&dir)?;
-        let file = OpenOptions::new()
+        Ok(OpenOptions::new()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
-            .open(dir.join("lock"))?;
-        file.lock()?;
-        Ok(RepoLock(file))
+            .open(dir.join(name))?)
     }
 
     /// A **missing** file is no rules. An **unreadable** one is an error:

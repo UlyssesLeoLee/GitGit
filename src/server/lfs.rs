@@ -131,7 +131,7 @@ async fn route(state: &AppState, name: &str, rest: &str, request: Request) -> An
         ("GET" | "HEAD", ["objects", oid]) => call.download(oid).await,
         ("PUT", ["objects", oid]) => call.upload(oid, request.into_body()).await,
         ("GET", ["locks"]) => call.list_locks(request.uri().query().unwrap_or_default()),
-        ("POST", ["locks"]) => call.lock(read(request).await?),
+        ("POST", ["locks"]) => call.lock(read(request).await?).await,
         ("POST", ["locks", "verify"]) => call.verify_locks(&read(request).await?),
         ("POST", ["locks", id, "unlock"]) => {
             let body: Unlock = read(request).await?;
@@ -395,9 +395,14 @@ impl Call<'_> {
     }
 
     #[allow(clippy::result_large_err)]
-    fn lock(&self, new: NewLock) -> Answer {
+    async fn lock(&self, new: NewLock) -> Answer {
         self.need_write()?;
-        match lock_file(self.state, &self.who, self.repo, &new.path).map_err(failed)? {
+        let (state, who, repo) = (self.state.clone(), self.who.clone(), self.repo.to_string());
+        // It may wait for a push, which needs the async threads to finish.
+        let done = tokio::task::spawn_blocking(move || lock_file(&state, &who, &repo, &new.path))
+            .await
+            .unwrap_or_else(|e| Err(GitGitError::Http(format!("lock task: {e}"))));
+        match done.map_err(failed)? {
             Ok(lock) => Ok(reply(StatusCode::CREATED, &json!({ "lock": show(&lock) }))),
             Err(held) => {
                 let m = format!("already locked by {}", held.owner);
@@ -438,7 +443,8 @@ fn show(lock: &FileLock) -> Value {
     })
 }
 
-/// Lock a path. The inner `Err` is the lock that is already there.
+/// Lock a path. This can wait for a push, so not on an async thread. The
+/// inner `Err` is the lock that is already there.
 pub(crate) fn lock_file(
     state: &AppState,
     who: &Principal,
@@ -447,6 +453,8 @@ pub(crate) fn lock_file(
 ) -> Result<std::result::Result<FileLock, FileLock>> {
     check_path(path)?;
     let projects = &state.projects.store;
+    // A push that was checked before this lock existed finishes first.
+    let _no_pushes = projects.no_pushes(repo)?;
     let _held = projects.lock(repo)?;
     let store = projects.lfs(repo)?;
     let mut locks = store.locks()?;

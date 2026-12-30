@@ -15,6 +15,8 @@ const MAX_TEXT_BYTES: u64 = 512 * 1024;
 /// git's own test for a binary file looks this far.
 const BINARY_PROBE: usize = 8000;
 pub const MAX_VERSIONS: usize = 200;
+/// How far back the versions can be paged.
+pub const MAX_SKIP: usize = 10_000;
 
 /// Content kept with Git LFS.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -251,6 +253,11 @@ pub fn versions(
     limit: usize,
 ) -> Result<Versions> {
     check_path(path)?;
+    if skip > MAX_SKIP {
+        return Err(GitGitError::InvalidRequest(format!(
+            "`skip` can be at most {MAX_SKIP}"
+        )));
+    }
     let Some(commit) = commit_of(git, reference)? else {
         return Ok(Versions {
             versions: Vec::new(),
@@ -258,25 +265,9 @@ pub fn versions(
         });
     };
     let limit = limit.clamp(1, MAX_VERSIONS);
-    // Not `--skip`: a rename among the skipped commits would not be followed.
-    let count = format!("--max-count={}", skip.saturating_add(limit + 1));
-    let raw = git.run(&[
-        "--literal-pathspecs",
-        "log",
-        "--follow",
-        "-M",
-        "--raw",
-        "-z",
-        "--no-abbrev",
-        "--no-show-signature",
-        "--format=%x01%H%x1f%an%x1f%at%x1f%s",
-        &count,
-        &commit,
-        "--",
-        path,
-    ])?;
-    let mut found = parse_log(&raw);
-    let more = found.len() > skip + limit;
+    let want = skip + limit + 1;
+    let mut found = history(git, &commit, path, want)?;
+    let more = found.len() >= want;
     found.truncate(skip + limit);
     let mut found = found.split_off(skip.min(found.len()));
     let ids: Vec<&str> = found.iter().map(|(_, id)| id.as_str()).collect();
@@ -288,6 +279,52 @@ pub fn versions(
         versions: found.into_iter().map(|(v, _)| v).collect(),
         more,
     })
+}
+
+/// At least the newest `want` versions, or all there are.
+fn history(git: &Git, commit: &str, path: &str, want: usize) -> Result<Vec<(Version, String)>> {
+    // Not `--skip`: a rename among the skipped commits would not be followed.
+    let mut count = want;
+    loop {
+        let (mut found, commits) = log(git, commit, path, count)?;
+        // git also lists, and counts, the merges that took one side's file.
+        found.retain(|(v, _)| !v.path.is_empty());
+        if found.len() >= want || commits < count {
+            return Ok(found);
+        }
+        count = count.saturating_mul(4);
+    }
+}
+
+/// The commits git lists, and how many they are.
+fn log(
+    git: &Git,
+    commit: &str,
+    path: &str,
+    count: usize,
+) -> Result<(Vec<(Version, String)>, usize)> {
+    let count = format!("--max-count={count}");
+    let raw = git.run(&[
+        "--literal-pathspecs",
+        "log",
+        "--follow",
+        "-M",
+        // A merge has a version of its own only where it differs from both
+        // sides, as when it resolved a conflict.
+        "-c",
+        "--raw",
+        "-z",
+        "--no-abbrev",
+        "--no-show-signature",
+        "--format=%x01%H%x1f%an%x1f%at%x1f%s",
+        &count,
+        commit,
+        "--",
+        path,
+    ])?;
+    let found = parse_log(&raw);
+    let commits = found.len();
+    Ok((found, commits))
 }
 
 /// Each commit with the blob it left behind.
@@ -308,12 +345,15 @@ fn parse_log(raw: &[u8]) -> Vec<(Version, String)> {
             };
             out.push((version, ZERO_ID.to_string()));
         } else if let Some(meta) = field.trim_start().strip_prefix(':') {
-            let parts: Vec<&str> = meta.split(' ').collect();
+            // One more colon, mode and id for each further parent.
+            let modes = meta.trim_start_matches(':');
+            let parents = 1 + meta.len() - modes.len();
+            let parts: Vec<&str> = modes.split(' ').collect();
             let mut path = fields.next().unwrap_or_default();
-            if parts.last().is_some_and(|s| s.starts_with(['R', 'C'])) {
+            if parents == 1 && parts.last().is_some_and(|s| s.starts_with(['R', 'C'])) {
                 path = fields.next().unwrap_or_default();
             }
-            if let (Some((version, id)), Some(new)) = (out.last_mut(), parts.get(3)) {
+            if let (Some((version, id)), Some(new)) = (out.last_mut(), parts.get(2 * parents + 1)) {
                 version.path = path;
                 *id = (*new).to_string();
             }

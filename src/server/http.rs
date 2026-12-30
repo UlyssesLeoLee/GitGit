@@ -32,6 +32,7 @@ use crate::error::GitGitError;
 use crate::identity::{Decision, IdentityStore, Principal, Role, Scope};
 use crate::project::service::Projects;
 use crate::project::ProjectStore;
+use crate::project::RepoLock;
 use crate::server::access;
 use crate::server::auth::AdminCredentialStore;
 use crate::server::media::Tickets;
@@ -341,6 +342,7 @@ async fn handle_repo_any(
                 "upload-pack",
                 request,
                 "application/x-git-upload-pack-result",
+                None,
             )
             .await
         }
@@ -354,9 +356,9 @@ async fn handle_repo_any(
                 Err(resp) => return resp,
             };
             let repo = name.strip_suffix(".git").unwrap_or(name);
-            let request = match crate::server::push::admit(&state, &who, repo, &path, request).await
-            {
-                Ok(request) => request,
+            let admitted = crate::server::push::admit(&state, &who, repo, &path, request).await;
+            let (request, held) = match admitted {
+                Ok(admitted) => admitted,
                 Err(resp) => return resp,
             };
             serve_rpc(
@@ -365,6 +367,7 @@ async fn handle_repo_any(
                 "receive-pack",
                 request,
                 "application/x-git-receive-pack-result",
+                Some(held),
             )
             .await
         }
@@ -438,13 +441,15 @@ async fn serve_info_refs(state: &AppState, name: &str, service: &str) -> Respons
 }
 
 /// Generic smart-HTTP RPC: stream request body to git, stream git's stdout
-/// back. `content_type` is the response Content-Type.
+/// back. `content_type` is the response Content-Type. `held` is let go once
+/// git is done, which may be after the client has gone.
 async fn serve_rpc(
     state: &AppState,
     name: &str,
     subcmd: &str,
     request: Request,
     content_type: &'static str,
+    held: Option<RepoLock>,
 ) -> Response<Body> {
     let repo = match resolve_repo(state, name) {
         Ok(p) => p,
@@ -526,6 +531,7 @@ async fn serve_rpc(
     let cmd = format!("git {subcmd} --stateless-rpc");
     let _watcher = tokio::spawn(async move {
         let result = await_success(child_process, &cmd).await;
+        drop(held);
         if let Err(e) = &result {
             tracing::error!(error = %e, "git rpc failed after the response had started");
         }
