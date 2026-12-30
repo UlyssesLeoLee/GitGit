@@ -81,31 +81,25 @@ fn credential_from_env(env_name: &str) -> String {
 }
 
 fn build_config(cli: &Cli) -> anyhow::Result<Config> {
-    // The vault root has carried an `env = GITGIT_VAULT_FILE_ROOT`
-    // override in its documentation since it was introduced, but nothing
-    // ever read the variable -- the argument always won with its default.
-    // An explicit flag still takes precedence; the env var only fills in
-    // when the user did not pass one, which is the usual precedence rule
-    // and the reason an empty value is ignored rather than honoured.
-    let vault_file_root = match std::env::var(VAULT_ROOT_ENV) {
-        Ok(v)
-            if !v.trim().is_empty()
-                && cli.vault_file_root.as_path() == Path::new(DEFAULT_VAULT_FILE_ROOT) =>
-        {
-            PathBuf::from(v)
-        }
-        _ => cli.vault_file_root.clone(),
-    };
-    // The same rule: a flag that is not the default was given.
+    // The flag, then the environment, then the default. An empty variable
+    // is ignored: whoever exported one has configured nothing.
     let from_env = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
-    let bind = match from_env(BIND_ENV) {
-        Some(v) if cli.bind == DEFAULT_BIND => v,
-        _ => cli.bind.clone(),
+    let dir = |flag: &Option<PathBuf>, name: &str, default: &str| {
+        flag.clone()
+            .or_else(|| from_env(name).map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from(default))
     };
-    let repos_dir = match from_env(REPOS_DIR_ENV) {
-        Some(v) if cli.repos_dir.as_path() == Path::new(DEFAULT_REPOS_DIR) => PathBuf::from(v),
-        _ => cli.repos_dir.clone(),
-    };
+    let vault_file_root = dir(
+        &cli.vault_file_root,
+        VAULT_ROOT_ENV,
+        DEFAULT_VAULT_FILE_ROOT,
+    );
+    let repos_dir = dir(&cli.repos_dir, REPOS_DIR_ENV, DEFAULT_REPOS_DIR);
+    let bind = cli
+        .bind
+        .clone()
+        .or_else(|| from_env(BIND_ENV))
+        .unwrap_or_else(|| DEFAULT_BIND.to_string());
     let mut config = Config::new(bind, repos_dir, vault_file_root);
     config.console_dir = cli
         .console_dir
@@ -942,7 +936,7 @@ mod tests {
         let names = [BIND_ENV, REPOS_DIR_ENV, CONSOLE_DIR_ENV];
         names.iter().for_each(|n| std::env::remove_var(n));
         let config = build_config(&cli_with(&[])).unwrap();
-        assert_eq!(config.bind, DEFAULT_BIND);
+        assert_eq!(config.bind, "127.0.0.1:8080");
         assert_eq!(config.console_dir, None);
 
         std::env::set_var(BIND_ENV, "127.0.0.1:9");
@@ -964,6 +958,11 @@ mod tests {
         assert_eq!(config.bind, "[::1]:7");
         assert_eq!(config.repos_dir, Path::new("r"));
         assert_eq!(config.console_dir.as_deref(), Some(Path::new("c")));
+        // Also one that only repeats the default.
+        let flags = ["--bind", DEFAULT_BIND, "--repos-dir", DEFAULT_REPOS_DIR];
+        let config = build_config(&cli_with(&flags)).unwrap();
+        assert_eq!(config.bind, DEFAULT_BIND);
+        assert_eq!(config.repos_dir, Path::new(DEFAULT_REPOS_DIR));
         names.iter().for_each(|n| std::env::remove_var(n));
     }
 

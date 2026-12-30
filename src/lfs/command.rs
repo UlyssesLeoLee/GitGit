@@ -36,7 +36,8 @@ pub fn run(config: &Config, command: LfsCommand) -> Result<String> {
         }
         let repo = name.strip_suffix(".git").unwrap_or(name);
         let store = ProjectStore::for_repos_dir(&config.repos_dir);
-        Ok((Git::open(&path)?, store.lfs(repo)?))
+        let lfs = store.lfs(repo)?;
+        Ok((Git::open(&path)?, lfs, store, repo.to_string()))
     };
     Ok(match command {
         LfsCommand::Usage { repo } => {
@@ -48,7 +49,11 @@ pub fn run(config: &Config, command: LfsCommand) -> Result<String> {
             older_than_hours,
             delete,
         } => {
-            let (git, store) = open(&repo)?;
+            let (git, store, projects, name) = open(&repo)?;
+            let _no_pushes = match delete {
+                true => Some(projects.no_pushes(&name)?),
+                false => None,
+            };
             let age = Duration::from_secs(older_than_hours.saturating_mul(3600));
             let found = store.prune(&git, age, delete)?;
             let (did, hint) = if delete {

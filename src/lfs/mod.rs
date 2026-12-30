@@ -287,7 +287,11 @@ impl LfsStore {
     }
 
     /// Objects no commit refers to, older than `age`: their push never
-    /// came, or the history that named them is gone. Removed if `delete`.
+    /// came, or the history that named them is gone. Removed if `delete`:
+    /// hold [`ProjectStore::no_pushes`] then, or a push that was checked
+    /// already loses what it names.
+    ///
+    /// [`ProjectStore::no_pushes`]: crate::project::ProjectStore::no_pushes
     pub fn prune(&self, git: &Git, age: Duration, delete: bool) -> Result<Usage> {
         // Newer ones may belong to a push that is still on its way.
         let limit = SystemTime::now() - age;
@@ -308,6 +312,10 @@ impl LfsStore {
                 continue;
             }
             if delete {
+                // A client may have been told since that it is here.
+                if std::fs::metadata(&path)?.modified()? >= limit {
+                    continue;
+                }
                 std::fs::remove_file(&path)?;
             }
             out.objects += 1;

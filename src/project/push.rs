@@ -1,6 +1,7 @@
 //! May these references move? The one place that decides it, for a push
 //! over either protocol implementation and for commits made on the web.
 
+use std::collections::HashSet;
 use std::io::Read;
 
 use crate::error::{GitGitError, Result};
@@ -322,12 +323,43 @@ impl Gate<'_> {
         if self.settings.lfs.enabled {
             let locks = self.locks_of_others()?;
             if !locks.is_empty() {
-                let paths = new_paths(git, &new, false)?;
-                self.check_locks(&locks, &paths)?;
+                self.check_locks(&locks, &new_paths(git, &new, false)?)?;
+                self.check_locks(&locks, &self.moved_paths(git, updates)?)?;
             }
             self.check_pointers(git, &new)?;
         }
         Ok(())
+    }
+
+    /// Paths that differ where a branch goes, in commits that may be here
+    /// already. Not what it only takes over from the default branch:
+    /// everybody may catch up with a change its lock's owner made there.
+    fn moved_paths(&self, git: &Git, updates: &[RefUpdate]) -> Result<Vec<String>> {
+        let default = self.git.default_branch()?;
+        let default_at = match &default {
+            Some(name) => self.git.branch(name)?,
+            None => None,
+        };
+        let mut out = Vec::new();
+        for u in updates {
+            let (Some(old), Some(new), Some(branch)) =
+                (&u.old, &u.new, u.name.strip_prefix("refs/heads/"))
+            else {
+                continue;
+            };
+            let mut paths = git.changed_paths(old, new)?;
+            if let Some(at) = default_at
+                .as_ref()
+                .filter(|_| default.as_deref() != Some(branch))
+            {
+                if let Some(base) = git.merge_base(at, new)? {
+                    let own: HashSet<String> = git.changed_paths(&base, new)?.into_iter().collect();
+                    paths.retain(|p| own.contains(p));
+                }
+            }
+            out.extend(paths);
+        }
+        Ok(out)
     }
 
     fn locks_of_others(&self) -> Result<Vec<FileLock>> {
