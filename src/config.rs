@@ -208,6 +208,13 @@ pub const ADMIN_PASSWORD_VAULT_KEY: &str = "gitgit.password";
 /// [`Config::worktree_root`].
 pub const WORKTREE_ROOT_ENV: &str = "GITGIT_WORKTREE_ROOT";
 
+/// Environment variables for what `--bind`, `--repos-dir` and
+/// `--console-dir` set, so that an installation is configured in one file for
+/// the service and for the command line alike.
+pub const BIND_ENV: &str = "GITGIT_BIND";
+pub const REPOS_DIR_ENV: &str = "GITGIT_REPOS_DIR";
+pub const CONSOLE_DIR_ENV: &str = "GITGIT_CONSOLE_DIR";
+
 /// The largest push accepted unless `--max-push-size-mb` says otherwise.
 pub const DEFAULT_MAX_PUSH_SIZE_MB: u64 = 2048;
 
@@ -270,6 +277,8 @@ pub struct Config {
     /// The largest push the server stores to check it, in bytes. 0 is no
     /// limit.
     pub max_push_bytes: u64,
+    /// The built web console. `None` serves Git and the API only.
+    pub console_dir: Option<PathBuf>,
     /// Settings for the `s3` backend.
     ///
     /// `[FACT]` This is the existing [`S3VaultConfig`] struct, not a
@@ -308,6 +317,7 @@ impl std::fmt::Debug for Config {
             .field("vault_backend", &self.vault_backend)
             .field("worktree_root", &self.worktree_root)
             .field("max_push_bytes", &self.max_push_bytes)
+            .field("console_dir", &self.console_dir)
             .field("s3_endpoint", &self.s3_vault.endpoint)
             .field("s3_bucket", &self.s3_vault.bucket)
             .field("s3_region", &self.s3_vault.region)
@@ -334,6 +344,7 @@ impl Config {
             // No default working-tree root: see `Config::worktree_root`.
             worktree_root: None,
             max_push_bytes: DEFAULT_MAX_PUSH_SIZE_MB * 1024 * 1024,
+            console_dir: None,
             s3_vault: S3VaultConfig {
                 endpoint: DEFAULT_S3_ENDPOINT.to_string(),
                 bucket: DEFAULT_S3_BUCKET.to_string(),

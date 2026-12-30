@@ -3,6 +3,7 @@
 pub mod access;
 pub mod api;
 pub mod auth;
+mod console;
 mod files_api;
 pub mod http;
 mod identity_api;

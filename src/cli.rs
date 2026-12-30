@@ -23,11 +23,13 @@ use crate::project::command::ProtectCommand;
 )]
 pub struct Cli {
     /// Bind address for `serve`. Default: 127.0.0.1:8080 (loopback only;
-    /// pass `--bind 0.0.0.0:8080` to expose it on the network)
+    /// pass `--bind 0.0.0.0:8080` to expose it on the network).
+    /// Env override: `GITGIT_BIND`.
     #[arg(long, global = true, default_value = DEFAULT_BIND)]
     pub bind: String,
 
     /// Directory under which bare repos are stored. Default: ./repos
+    /// Env override: `GITGIT_REPOS_DIR`.
     #[arg(long, global = true, default_value = DEFAULT_REPOS_DIR)]
     pub repos_dir: PathBuf,
 
@@ -57,6 +59,12 @@ pub struct Cli {
     /// names this flag and the environment variable.
     #[arg(long, global = true, value_name = "DIR")]
     pub worktree_root: Option<PathBuf>,
+
+    /// The built web console, for `serve` to answer browsers with. Without
+    /// it the server answers Git and the API only.
+    /// Env override: `GITGIT_CONSOLE_DIR`.
+    #[arg(long, global = true, value_name = "DIR")]
+    pub console_dir: Option<PathBuf>,
 
     /// The largest push `serve` accepts, in MiB; 0 is no limit. A push is
     /// stored on disk to be checked before the repository sees it.

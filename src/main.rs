@@ -18,8 +18,9 @@ use gitgit::cli::{
     KeyCommand,
 };
 use gitgit::config::{
-    Config, VaultBackend, DEFAULT_S3_BUCKET, DEFAULT_S3_ENDPOINT, DEFAULT_S3_REGION,
-    DEFAULT_VAULT_FILE_ROOT, S3_ACCESS_KEY_ENV, S3_BUCKET_ENV, S3_ENDPOINT_ENV, S3_KEY_PREFIX_ENV,
+    Config, VaultBackend, BIND_ENV, CONSOLE_DIR_ENV, DEFAULT_BIND, DEFAULT_REPOS_DIR,
+    DEFAULT_S3_BUCKET, DEFAULT_S3_ENDPOINT, DEFAULT_S3_REGION, DEFAULT_VAULT_FILE_ROOT,
+    REPOS_DIR_ENV, S3_ACCESS_KEY_ENV, S3_BUCKET_ENV, S3_ENDPOINT_ENV, S3_KEY_PREFIX_ENV,
     S3_KEY_PREFIX_UNSET, S3_REGION_ENV, S3_SECRET_KEY_ENV, VAULT_BACKEND_ENV, WORKTREE_ROOT_ENV,
 };
 use gitgit::error::GitGitError;
@@ -95,7 +96,21 @@ fn build_config(cli: &Cli) -> anyhow::Result<Config> {
         }
         _ => cli.vault_file_root.clone(),
     };
-    let mut config = Config::new(cli.bind.clone(), cli.repos_dir.clone(), vault_file_root);
+    // The same rule: a flag that is not the default was given.
+    let from_env = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+    let bind = match from_env(BIND_ENV) {
+        Some(v) if cli.bind == DEFAULT_BIND => v,
+        _ => cli.bind.clone(),
+    };
+    let repos_dir = match from_env(REPOS_DIR_ENV) {
+        Some(v) if cli.repos_dir.as_path() == Path::new(DEFAULT_REPOS_DIR) => PathBuf::from(v),
+        _ => cli.repos_dir.clone(),
+    };
+    let mut config = Config::new(bind, repos_dir, vault_file_root);
+    config.console_dir = cli
+        .console_dir
+        .clone()
+        .or_else(|| from_env(CONSOLE_DIR_ENV).map(PathBuf::from));
 
     config.max_push_bytes = cli.max_push_size_mb.saturating_mul(1024 * 1024);
 
@@ -223,6 +238,11 @@ async fn run_serve(config: Config) -> anyhow::Result<()> {
                 worktree_root = %root.display(),
                 "the configured working-tree root does not exist; the status and diff endpoints will answer that no working tree was found"
             );
+        }
+    }
+    if let Some(dir) = config.console_dir.as_deref() {
+        if !dir.join("index.html").is_file() {
+            anyhow::bail!("there is no web console in {}", dir.display());
         }
     }
     let bind = config.bind.clone();
@@ -914,6 +934,37 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn an_installation_is_configured_by_the_environment_unless_a_flag_says_otherwise() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let names = [BIND_ENV, REPOS_DIR_ENV, CONSOLE_DIR_ENV];
+        names.iter().for_each(|n| std::env::remove_var(n));
+        let config = build_config(&cli_with(&[])).unwrap();
+        assert_eq!(config.bind, DEFAULT_BIND);
+        assert_eq!(config.console_dir, None);
+
+        std::env::set_var(BIND_ENV, "127.0.0.1:9");
+        std::env::set_var(REPOS_DIR_ENV, "elsewhere");
+        std::env::set_var(CONSOLE_DIR_ENV, "console");
+        let config = build_config(&cli_with(&[])).unwrap();
+        assert_eq!(config.bind, "127.0.0.1:9");
+        assert_eq!(config.repos_dir, Path::new("elsewhere"));
+        assert_eq!(config.console_dir.as_deref(), Some(Path::new("console")));
+        let flags = [
+            "--bind",
+            "[::1]:7",
+            "--repos-dir",
+            "r",
+            "--console-dir",
+            "c",
+        ];
+        let config = build_config(&cli_with(&flags)).unwrap();
+        assert_eq!(config.bind, "[::1]:7");
+        assert_eq!(config.repos_dir, Path::new("r"));
+        assert_eq!(config.console_dir.as_deref(), Some(Path::new("c")));
+        names.iter().for_each(|n| std::env::remove_var(n));
     }
 
     /// `[FACT]` The backend is a choice, and the default has to be the

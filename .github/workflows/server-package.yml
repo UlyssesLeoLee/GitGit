@@ -1,0 +1,267 @@
+# The self-hosted server: build it for every platform, then install it on a
+# clean machine of each with the scripts users run (ADR-0034).
+#
+# release.yml calls this for a tag and attaches the result. On a pull request it
+# is not a required check, so it may filter on paths.
+name: server-package
+
+on:
+  pull_request:
+    branches: [dev, main]
+    paths:
+      - 'deploy/server/**'
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'compose.yaml'
+      - 'Cargo.lock'
+      - 'src/server/console.rs'
+      - 'src/main.rs'
+      - '.github/workflows/server-package.yml'
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  console:
+    name: server console
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+          cache-dependency-path: apps/gm-console/pnpm-lock.yaml
+      - name: Build
+        working-directory: apps/gm-console
+        env:
+          VITE_ENABLE_MOCKS: 'false'
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-console
+          path: apps/gm-console/dist
+          if-no-files-found: error
+
+  build:
+    name: server ${{ matrix.target }}
+    needs: console
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # musl: one file that runs on every distribution.
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          - { target: x86_64-apple-darwin, os: macos-latest }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest }
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - name: Toolchain
+        run: |
+          set -euo pipefail
+          rustup target add "$TARGET"
+          case $TARGET in
+            *musl) sudo apt-get update -q && sudo apt-get install -yq musl-tools ;;
+            # No Visual C++ runtime to install first.
+            *windows*) echo 'RUSTFLAGS=-C target-feature=+crt-static' >> "$GITHUB_ENV" ;;
+          esac
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: server-${{ matrix.target }}
+      - name: Build
+        run: cargo build --release --locked --bin gitgit --target "$TARGET"
+      - uses: actions/download-artifact@v4
+        with:
+          name: server-console
+          path: console
+      - name: Package
+        run: |
+          set -euo pipefail
+          binary=target/$TARGET/release/gitgit
+          if [ -f "$binary.exe" ]; then binary=$binary.exe; fi
+          bash deploy/server/package.sh "$TARGET" "$binary" console out
+          ls -l out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gitgit-server-${{ matrix.target }}
+          path: out/*
+          if-no-files-found: error
+
+  collect:
+    name: server checksums
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: gitgit-server-*
+          path: out
+          merge-multiple: true
+      - name: Add the scripts and the checksums
+        run: |
+          set -euo pipefail
+          shellcheck -S warning deploy/server/*.sh
+          cd out
+          [ "$(ls gitgit-server-* | wc -l)" = 5 ]
+          sha256sum gitgit-server-* > gitgit-server-SHA256SUMS
+          cp ../deploy/server/install.sh ../deploy/server/install.ps1 .
+          cat gitgit-server-SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-release
+          path: out/*
+          if-no-files-found: error
+
+  install:
+    name: server installs on ${{ matrix.os }}
+    needs: collect
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    env:
+      URL: http://127.0.0.1:8090
+      GITGIT_DOWNLOAD_URL: http://127.0.0.1:8099
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: server-release
+          path: release
+      - name: Offer the files the way a release does
+        run: |
+          set -euo pipefail
+          python=$(command -v python3 || command -v python)
+          nohup "$python" -m http.server 8099 --bind 127.0.0.1 --directory release > files.log 2>&1 &
+          curl -fsS --retry 20 --retry-connrefused --retry-delay 1 -o /dev/null http://127.0.0.1:8099/
+
+      - name: A system service, installed with sudo
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          get() { curl -fsSL "$GITGIT_DOWNLOAD_URL/install.sh" | sudo -E sh -s -- "$@"; }
+          get --bind 127.0.0.1:8090
+          GITGIT='sudo gitgit' REPO=one bash deploy/server/smoke.sh
+          sudo grep ADMIN_PASS /etc/gitgit/gitgit.env > before
+          [ "$(sudo stat -c '%a %U %G' /etc/gitgit/gitgit.env)" = '640 root gitgit' ]
+          [ "$(ps -o user= -C gitgit | sort -u)" = gitgit ]
+          # Upgrading keeps the settings and the repositories.
+          get
+          sudo grep ADMIN_PASS /etc/gitgit/gitgit.env | cmp - before
+          sudo gitgit list | grep one
+          GITGIT='sudo gitgit' REPO=two bash deploy/server/smoke.sh
+          # A version that cannot start does not replace one that runs.
+          mkdir bad && tar -xzf release/gitgit-server-"$(uname -m)"-unknown-linux-musl.tar.gz -C bad
+          rm bad/gitgit-server/console/index.html
+          cp release/* bad/ && tar -czf bad/gitgit-server-"$(uname -m)"-unknown-linux-musl.tar.gz -C bad gitgit-server
+          (cd bad && sha256sum gitgit-server-*.* > gitgit-server-SHA256SUMS)
+          if GITGIT_DOWNLOAD_URL=file://$PWD/bad sudo -E sh release/install.sh; then exit 1; fi
+          curl -fsS "$URL/" | grep -q 'id="root"'
+          # Nor does a file that is not the one that was published.
+          echo x >> bad/gitgit-server-"$(uname -m)"-unknown-linux-musl.tar.gz
+          GITGIT_DOWNLOAD_URL=file://$PWD/bad sudo -E sh release/install.sh 2>&1 | tee log || true
+          grep -q 'checksum is wrong' log
+          get --uninstall
+          if curl -fsS "$URL/api/health"; then exit 1; fi
+          sudo test -d /var/lib/gitgit/repos/one.git
+
+      - name: For one user, without sudo
+        if: runner.os != 'Windows'
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = Linux ]; then
+            # What signing in would do.
+            sudo loginctl enable-linger "$(id -un)"
+            export XDG_RUNTIME_DIR=/run/user/$(id -u)
+            for _ in 1 2 3 4 5; do systemctl --user show-environment > /dev/null && break; sleep 1; done
+          fi
+          sh release/install.sh --bind 127.0.0.1:8090
+          GITGIT=$HOME/.local/bin/gitgit REPO=one bash deploy/server/smoke.sh
+          sh release/install.sh
+          "$HOME/.local/bin/gitgit" list | grep one
+          sh release/install.sh --uninstall
+          if curl -fsS "$URL/api/health"; then exit 1; fi
+          test -d "$HOME/.local/share/gitgit/data/repos/one.git"
+
+      - name: On Windows, with both PowerShells
+        if: runner.os == 'Windows'
+        run: |
+          set -euo pipefail
+          export GITGIT="$(cygpath -u "$LOCALAPPDATA")/GitGitServer/gitgit.cmd"
+          powershell -NoProfile -Command "\$ErrorActionPreference='Stop'; & ([scriptblock]::Create((irm $GITGIT_DOWNLOAD_URL/install.ps1))) -Bind 127.0.0.1:8090"
+          REPO=one bash deploy/server/smoke.sh
+          pwsh -NoProfile -Command "\$ErrorActionPreference='Stop'; irm $GITGIT_DOWNLOAD_URL/install.ps1 | iex"
+          "$GITGIT" list | grep one
+          REPO=two bash deploy/server/smoke.sh
+          pwsh -NoProfile -File release/install.ps1 -Uninstall
+          if curl -fsS "$URL/api/health"; then exit 1; fi
+          test -d "$(cygpath -u "$LOCALAPPDATA")/GitGitServer/data/repos/one.git"
+
+      - name: What the server said
+        if: failure()
+        run: |
+          sudo journalctl -u gitgit --no-pager -n 50 || true
+          journalctl --user -u gitgit --no-pager -n 50 || true
+          cat ~/.local/share/gitgit/data/server.log ~/AppData/Local/GitGitServer/data/server.log || true
+
+  docker:
+    name: server in Docker
+    if: ${{ !inputs.ref }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GITGIT_ADMIN_PASS: only-for-this-run
+      GITGIT_PUBLISH: 127.0.0.1:8090
+      URL: http://127.0.0.1:8090
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and start
+        run: docker compose up -d --build --wait
+      - name: Use it, and again after the container was replaced
+        run: |
+          set -euo pipefail
+          export GITGIT='docker compose exec -T gitgit gitgit'
+          REPO=one bash deploy/server/smoke.sh
+          docker compose down
+          docker compose up -d --wait
+          $GITGIT list | grep one
+          REPO=two bash deploy/server/smoke.sh
+      - name: What the server said
+        if: failure()
+        run: docker compose logs --tail 50
