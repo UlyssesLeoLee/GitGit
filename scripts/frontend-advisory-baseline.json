@@ -185,6 +185,18 @@
           "tree": "dev",
           "resolvedOn": "2026-12-26",
           "resolvedBy": "vite 7.3.7 -> 7.3.8 (direct, ^7.3.8)"
+        },
+        {
+          "id": "GHSA-p9q2-3w37-w9wr",
+          "npmAdvisoryId": 1255162,
+          "module": "minimatch",
+          "severity": "moderate",
+          "version": "11.0.10",
+          "vulnerableVersions": ">=11.0.0 <11.0.25",
+          "patchedVersions": ">=11.0.25",
+          "tree": "dev",
+          "resolvedOn": "2026-12-30",
+          "resolvedBy": "minimatch 11.0.10 -> 11.0.25 (transitive, via the version-scoped pnpm.overrides pin)"
         }
       ]
     },
@@ -593,6 +605,18 @@
           "tree": "dev",
           "resolvedOn": "2026-12-26",
           "resolvedBy": "vite 7.3.7 -> 7.3.8 (direct, ^7.3.8)"
+        },
+        {
+          "id": "GHSA-p9q2-3w37-w9wr",
+          "npmAdvisoryId": 1255162,
+          "module": "minimatch",
+          "severity": "moderate",
+          "version": "11.0.10",
+          "vulnerableVersions": ">=11.0.0 <11.0.25",
+          "patchedVersions": ">=11.0.25",
+          "tree": "dev",
+          "resolvedOn": "2026-12-30",
+          "resolvedBy": "minimatch 11.0.10 -> 11.0.25 (transitive, via the version-scoped pnpm.overrides pin)"
         }
       ]
     }
