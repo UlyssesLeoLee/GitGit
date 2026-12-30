@@ -845,6 +845,7 @@ async fn main() -> anyhow::Result<()> {
             &config,
             sub,
         )),
+        Command::Lfs(sub) => print_result(gitgit::lfs::command::run(&config, sub)),
         Command::Audit { limit } => {
             print_result(identity::run_audit(&identity_store(&config), limit))
         }

@@ -15,10 +15,12 @@ use serde::Serialize;
 use crate::config::validate_repo_name;
 use crate::error::{GitGitError, Result};
 use crate::identity::{now_unix_ms, IdentityStore, Principal};
+use crate::lfs::LfsStore;
 
 pub mod codeowners;
 pub mod command;
 pub mod diff;
+pub mod files;
 pub mod git;
 pub mod mr;
 pub mod push;
@@ -48,6 +50,11 @@ impl ProjectStore {
         Ok(self.root.join("projects").join(repo))
     }
 
+    /// The large files of a repository, and its file locks.
+    pub fn lfs(&self, repo: &str) -> Result<LfsStore> {
+        Ok(LfsStore::new(self.dir(repo)?.join("lfs")))
+    }
+
     /// A new directory for one push being checked.
     pub fn incoming(&self) -> Result<PathBuf> {
         let dir = self
@@ -59,16 +66,37 @@ impl ProjectStore {
     }
 
     pub fn lock(&self, repo: &str) -> Result<RepoLock> {
+        let file = self.lock_file(repo, "lock")?;
+        file.lock()?;
+        Ok(RepoLock(file))
+    }
+
+    /// Held by a push from its first check until its references are
+    /// updated. Pushes share it, and it is not [`Self::lock`]: a long push
+    /// holds up neither the console nor other pushes.
+    pub fn pushing(&self, repo: &str) -> Result<RepoLock> {
+        let file = self.lock_file(repo, "pushes")?;
+        file.lock_shared()?;
+        Ok(RepoLock(file))
+    }
+
+    /// Waits for the pushes under way and keeps new ones waiting. Take it
+    /// **before** [`Self::lock`], as a push does.
+    pub fn no_pushes(&self, repo: &str) -> Result<RepoLock> {
+        let file = self.lock_file(repo, "pushes")?;
+        file.lock()?;
+        Ok(RepoLock(file))
+    }
+
+    fn lock_file(&self, repo: &str, name: &str) -> Result<File> {
         let dir = self.dir(repo)?;
         std::fs::create_dir_all(&dir)?;
-        let file = OpenOptions::new()
+        Ok(OpenOptions::new()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
-            .open(dir.join("lock"))?;
-        file.lock()?;
-        Ok(RepoLock(file))
+            .open(dir.join(name))?)
     }
 
     /// A **missing** file is no rules. An **unreadable** one is an error:
@@ -169,7 +197,7 @@ impl ProjectStore {
     }
 }
 
-fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     let raw = match std::fs::read(path) {
         Ok(raw) => raw,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -180,7 +208,7 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
         .map_err(|e| GitGitError::Identity(format!("{} is not readable: {e}", path.display())))
 }
 
-fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let body = serde_json::to_vec_pretty(value)
         .map_err(|e| GitGitError::Identity(format!("serialize: {e}")))?;
     let tmp = path.with_extension("json.tmp");

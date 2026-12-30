@@ -10,6 +10,7 @@ use crate::config::{
     DEFAULT_VAULT_FILE_ROOT,
 };
 use crate::identity::command::{AccessCommand, TeamCommand, TokenCommand, UserCommand};
+use crate::lfs::command::LfsCommand;
 use crate::project::command::ProtectCommand;
 
 /// `gitgit` — a tiny local Git HTTP server (MVP).
@@ -163,6 +164,10 @@ pub enum Command {
     /// Which branches and tags are protected, and from whom (per ADR-0032).
     #[command(subcommand)]
     Protect(ProtectCommand),
+
+    /// Large files kept with Git LFS: what they take up, and which are unused.
+    #[command(subcommand)]
+    Lfs(LfsCommand),
 
     /// The newest entries of the audit log, newest first.
     Audit {

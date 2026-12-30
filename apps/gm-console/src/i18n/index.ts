@@ -114,6 +114,7 @@ export interface Messages {
       not_draft: () => string;
       up_to_date: (d: string | number) => string;
       no_conflicts: (d: string | number) => string;
+      not_locked: (d: string | number) => string;
       approved: (d: string | number) => string;
       no_changes_requested: (d: string | number) => string;
       threads_resolved: (d: string | number) => string;
@@ -219,12 +220,14 @@ export interface Messages {
       protected_tags: string;
       push_rules: string;
       merge_requests: string;
+      lfs: string;
     };
     hint: {
       protected_branches: string;
       protected_tags: string;
       push_rules: string;
       merge_requests: string;
+      lfs: string;
     };
     roles: {
       developer: string;
@@ -261,6 +264,8 @@ export interface Messages {
       encourage: string;
       require: string;
     };
+    lfsEnabled: string;
+    lfsMax: string;
     role: string;
     users: string;
     teams: string;
@@ -283,7 +288,66 @@ export interface Messages {
     approverUsers: string;
     targetPattern: string;
   };
+  files: {
+    mode: Record<'side' | 'swipe' | 'onion' | 'difference', string>;
+    model: Record<
+      'triangles' | 'vertices' | 'meshes' | 'materials' | 'dimensions' | 'animations',
+      string
+    >;
+    branch: string;
+    name: string;
+    kind: string;
+    emptyFolder: string;
+    emptyRepo: string;
+    large: string;
+    missing: string;
+    lock: string;
+    unlock: string;
+    forceUnlock: string;
+    download: string;
+    preview: string;
+    compare: string;
+    versions: string;
+    before: string;
+    after: string;
+    change: string;
+    deleted: string;
+    older: string;
+    deletedVersion: string;
+    notStored: string;
+    openPdf: string;
+    cannotShow: string;
+    codec: string;
+    resetView: string;
+    wireframe: string;
+    playAnimation: string;
+    modelHint: string;
+    howToCompare: string;
+    differenceHint: string;
+    play: string;
+    pause: string;
+    stepBack: string;
+    stepForward: string;
+    position: string;
+    videoHint: string;
+    sameContent: string;
+    turnedOff: string;
+    stored: string;
+    used: string;
+    limit: string;
+    noLimit: string;
+    howTo: string;
+    howToHint: string;
+    locks: string;
+    noLocks: string;
+    lockedBy: (value: string) => string;
+    confirmForce: (value: string) => string;
+    noPreview: (value: string) => string;
+    modelOf: (value: string) => string;
+  };
   nav: {
+    files: string;
+    largeFiles: string;
     overview: string;
     mergeRequests: string;
     members: string;

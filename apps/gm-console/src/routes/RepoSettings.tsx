@@ -333,6 +333,28 @@ export function RepoSettings() {
         )}
       </Section>
 
+      <Section {...common} section="lfs">
+        {(lfs, set) => (
+          <div className="space-y-3">
+            <Check
+              label={t('rules.lfsEnabled')}
+              value={lfs.enabled}
+              onChange={(enabled) => set({ ...lfs, enabled })}
+            />
+            <label className="block text-xs">
+              {t('rules.lfsMax')}
+              <input
+                type="number"
+                min={0}
+                className="input mt-1"
+                value={lfs.max_file_size_mb}
+                onChange={(e) => set({ ...lfs, max_file_size_mb: Number(e.target.value) })}
+              />
+            </label>
+          </div>
+        )}
+      </Section>
+
       <Section {...common} section="merge_requests">
         {(m, set) => (
           <div className="space-y-4">

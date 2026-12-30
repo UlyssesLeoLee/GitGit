@@ -171,7 +171,13 @@ function Changes() {
       {query.isLoading ? <Loading label={t('app.states.loading')} /> : null}
       {query.isError ? <ErrorState error={query.error} onRetry={() => query.refetch()} /> : null}
       {query.data?.length === 0 ? <p className="text-sm">{t('mr.noChanges')}</p> : null}
-      {query.data ? <DiffView files={query.data} commentable={version === latest} /> : null}
+      {query.data ? (
+        <DiffView
+          files={query.data}
+          commits={mr.versions[version]}
+          commentable={version === latest}
+        />
+      ) : null}
     </div>
   );
 }
