@@ -230,7 +230,7 @@ curl -fsSL https://github.com/UlyssesLeoLee/GitGit/releases/latest/download/inst
 irm https://github.com/UlyssesLeoLee/GitGit/releases/latest/download/install.ps1 | iex
 ```
 
-也可以走 Docker。对外开放、HTTPS、升级、备份与卸载见
+安装包从 v0.4.0 起提供，也可以走 Docker。对外开放、HTTPS、升级、备份与卸载见
 [部署说明](deploy/server/README.md)，设计见 [ADR-0034](docs/adr/0034-self-hosted-server.md)。
 
 ### 根 crate：跑起来
