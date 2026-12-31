@@ -1184,10 +1184,11 @@ mod tests {
 
         // **Real git** reads a path that is **not in the file** ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.
         std::fs::write(&path, &patched).unwrap();
-        assert_eq!(
-            staged(&repo)[0].0,
-            "one.txt!",
-            "git reads the byte after the name as part of the name"
+        // How much further it reads depends on what lies behind it in memory.
+        let read = &staged(&repo)[0].0;
+        assert!(
+            read.starts_with("one.txt!"),
+            "git reads the byte after the name as part of the name: {read}"
         );
 
         // And we **refuse** it ✓ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒ ⇒.

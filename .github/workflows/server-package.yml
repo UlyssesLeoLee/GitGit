@@ -13,9 +13,10 @@ on:
       - 'Dockerfile'
       - '.dockerignore'
       - 'compose.yaml'
+      - 'Cargo.toml'
       - 'Cargo.lock'
-      - 'src/server/console.rs'
-      - 'src/main.rs'
+      - 'src/**'
+      - 'apps/gm-console/**'
       - '.github/workflows/server-package.yml'
   workflow_dispatch:
   workflow_call:

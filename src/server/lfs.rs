@@ -267,7 +267,10 @@ impl Call<'_> {
             return Ok(error(422, "the id is not a SHA-256".into()));
         }
         let href = format!("{base}/objects/{}", o.oid);
-        let stored = self.store.size(&o.oid)?;
+        let stored = match upload {
+            true => self.store.reuse(&o.oid)?,
+            false => self.store.size(&o.oid)?,
+        };
         let actions = match (upload, stored) {
             (false, None) => {
                 return Ok(error(404, "this server does not have the file".into()));
@@ -276,10 +279,7 @@ impl Call<'_> {
                 return Ok(error(422, format!("the file has {size} bytes")));
             }
             (false, Some(_)) => json!({ "download": { "href": href } }),
-            (true, Some(_)) => {
-                self.store.touch(&o.oid)?;
-                return Ok(json!({ "oid": o.oid, "size": o.size }));
-            }
+            (true, Some(_)) => return Ok(json!({ "oid": o.oid, "size": o.size })),
             (true, None) if self.settings.too_large(o.size) => {
                 let m = format!("larger than {} MB", self.settings.max_file_size_mb);
                 return Ok(error(422, m));
