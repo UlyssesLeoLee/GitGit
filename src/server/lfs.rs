@@ -268,7 +268,7 @@ impl Call<'_> {
         }
         let href = format!("{base}/objects/{}", o.oid);
         let stored = match upload {
-            true => self.store.reuse(&o.oid)?,
+            true => self.store.reuse(&o.oid, o.size)?,
             false => self.store.size(&o.oid)?,
         };
         let actions = match (upload, stored) {
