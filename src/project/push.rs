@@ -1,10 +1,12 @@
 //! May these references move? The one place that decides it, for a push
 //! over either protocol implementation and for commits made on the web.
 
+use std::collections::HashSet;
 use std::io::Read;
 
 use crate::error::{GitGitError, Result};
 use crate::identity::{Directory, Principal, Role};
+use crate::lfs::{inspect, FileLock, LfsStore};
 
 use super::codeowners::CodeOwners;
 use super::git::{is_oid, split_nul, Git, ZERO_ID};
@@ -153,6 +155,7 @@ pub struct Gate<'a> {
     pub directory: &'a Directory,
     pub who: &'a Principal,
     pub repo: &'a str,
+    pub lfs: &'a LfsStore,
 }
 
 impl Gate<'_> {
@@ -277,7 +280,12 @@ impl Gate<'_> {
     /// Whether [`Self::check_contents`] would look at anything.
     pub fn needs_objects(&self, updates: &[RefUpdate]) -> bool {
         let rules = &self.settings.push_rules;
-        let any_rule = rules.read_commits() || rules.read_files() || rules.max_file_size_mb > 0;
+        let any_rule = rules.read_commits()
+            || rules.read_files()
+            || rules.max_file_size_mb > 0
+            // A pointer to nothing and a change to a locked file can be in
+            // any commit.
+            || self.settings.lfs.enabled;
         updates.iter().filter(|u| u.new.is_some()).any(|u| {
             let Some(branch) = u.name.strip_prefix("refs/heads/") else {
                 return any_rule;
@@ -311,7 +319,92 @@ impl Gate<'_> {
             return Ok(());
         }
         self.check_commits(git, &new)?;
-        self.check_files(git, &new)
+        self.check_files(git, &new)?;
+        if self.settings.lfs.enabled {
+            let locks = self.locks_of_others()?;
+            if !locks.is_empty() {
+                self.check_locks(&locks, &new_paths(git, &new, false)?)?;
+                self.check_locks(&locks, &self.moved_paths(git, updates)?)?;
+            }
+            self.check_pointers(git, &new)?;
+        }
+        Ok(())
+    }
+
+    /// Paths that differ where a branch goes, in commits that may be here
+    /// already. Not what it only takes over from the default branch:
+    /// everybody may catch up with a change its lock's owner made there.
+    fn moved_paths(&self, git: &Git, updates: &[RefUpdate]) -> Result<Vec<String>> {
+        let default = self.git.default_branch()?;
+        let default_at = match &default {
+            Some(name) => self.git.branch(name)?,
+            None => None,
+        };
+        let mut out = Vec::new();
+        for u in updates {
+            let (Some(old), Some(new), Some(branch)) =
+                (&u.old, &u.new, u.name.strip_prefix("refs/heads/"))
+            else {
+                continue;
+            };
+            let mut paths = git.changed_paths(old, new)?;
+            if let Some(at) = default_at
+                .as_ref()
+                .filter(|_| default.as_deref() != Some(branch))
+            {
+                if let Some(base) = git.merge_base(at, new)? {
+                    let own: HashSet<String> = git.changed_paths(&base, new)?.into_iter().collect();
+                    paths.retain(|p| own.contains(p));
+                }
+            }
+            out.extend(paths);
+        }
+        Ok(out)
+    }
+
+    fn locks_of_others(&self) -> Result<Vec<FileLock>> {
+        let mut locks = self.lfs.locks()?;
+        locks.retain(|l| l.owner != self.who.name());
+        Ok(locks)
+    }
+
+    /// Whether `paths` may be changed: nobody else has locked one.
+    pub fn check_unlocked(&self, paths: &[String]) -> Result<()> {
+        if !self.settings.lfs.enabled {
+            return Ok(());
+        }
+        self.check_locks(&self.locks_of_others()?, paths)
+    }
+
+    fn check_locks(&self, locks: &[FileLock], paths: &[String]) -> Result<()> {
+        match locks.iter().find(|l| paths.contains(&l.path)) {
+            Some(l) => Err(refused(format!("`{}` is locked by `{}`", l.path, l.owner))),
+            None => Ok(()),
+        }
+    }
+
+    /// Every new pointer names content that is here. Without this, a push
+    /// that forgot the content looks fine until somebody else needs it.
+    fn check_pointers(&self, git: &Git, new: &[&str]) -> Result<()> {
+        let mut args = vec!["rev-list", "--objects"];
+        args.extend(new);
+        args.extend(["--not", "--all"]);
+        let raw = git.run(&args)?;
+        let text = String::from_utf8_lossy(&raw);
+        let objects: Vec<(&str, &str)> = text.lines().filter_map(|l| l.split_once(' ')).collect();
+        let ids: Vec<&str> = objects.iter().map(|(id, _)| *id).collect();
+        let found = inspect(git, &ids)?;
+        for (id, path) in objects {
+            let Some(pointer) = found.get(id).and_then(|i| i.pointer.as_ref()) else {
+                continue;
+            };
+            if !self.lfs.has(pointer)? {
+                return Err(refused(format!(
+                    "the content of the large file `{path}` was not uploaded; run `git lfs push --all <remote>` and push again"
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// A direct push may only touch paths the pusher owns.

@@ -1,6 +1,7 @@
 // Repository rules and merge requests — mirrors `src/server/project_api.rs`
 // and `src/project/{rules,mr,service,diff}.rs`.
 import { getClient } from './client';
+import type { Blob } from './files';
 
 export type Role = 'developer' | 'maintainer' | 'owner';
 
@@ -64,10 +65,11 @@ export interface RepoSettings {
   protected_tags: ProtectedTag[];
   push_rules: PushRules;
   merge_requests: MergeSettings;
+  lfs: { enabled: boolean; max_file_size_mb: number };
 }
 
 export type SettingsSection =
-  'protected_branches' | 'protected_tags' | 'push_rules' | 'merge_requests';
+  'protected_branches' | 'protected_tags' | 'push_rules' | 'merge_requests' | 'lfs';
 
 export interface Branch {
   name: string;
@@ -180,6 +182,8 @@ export interface FileDiff {
   binary: boolean;
   truncated: boolean;
   hunks: { header: string; lines: DiffLine[] }[];
+  old_blob: Blob | null;
+  new_blob: Blob | null;
 }
 
 export interface MrCommit {

@@ -18,6 +18,7 @@ use crate::identity::Principal;
 use crate::project::git::{Git, ZERO_ID};
 use crate::project::push::{read_commands, Commands, Gate};
 use crate::project::rules::Settings;
+use crate::project::RepoLock;
 use crate::server::http::AppState;
 
 /// The directory of one push. Removed when the last user of it is done.
@@ -31,8 +32,9 @@ impl Drop for Incoming {
     }
 }
 
-/// Check a push. `Ok` is the request to hand on, with the same body;
-/// `Err` is the answer.
+/// Check a push. `Ok` is the request to hand on, with the same body, and
+/// what to hold until the references are updated: until then nobody can lock
+/// a file this push was allowed to change. `Err` is the answer.
 #[allow(clippy::result_large_err)]
 pub(crate) async fn admit(
     state: &AppState,
@@ -40,7 +42,7 @@ pub(crate) async fn admit(
     repo: &str,
     repo_path: &Path,
     request: Request,
-) -> std::result::Result<Request, Response> {
+) -> std::result::Result<(Request, RepoLock), Response> {
     let failed = |e: GitGitError| {
         tracing::error!(error = %e, repo, "a push could not be checked");
         let text = "the push could not be checked; see the server log";
@@ -81,12 +83,16 @@ pub(crate) async fn admit(
         repo_path.to_path_buf(),
         dir.0.clone(),
     );
-    let checked = tokio::task::spawn_blocking(move || check(&st, &w, &r, &p, &d))
-        .await
-        .map_err(|e| failed(GitGitError::Http(format!("check: {e}"))))?;
-    match checked {
-        Ok(None) => {}
-        Ok(Some(answer)) => {
+    // Not before the request is here: a slow client would hold it as long.
+    let checked = tokio::task::spawn_blocking(move || {
+        let held = st.projects.store.pushing(&r)?;
+        Ok((check(&st, &w, &r, &p, &d)?, held))
+    })
+    .await
+    .map_err(|e| failed(GitGitError::Http(format!("check: {e}"))))?;
+    let held = match checked {
+        Ok((None, held)) => held,
+        Ok((Some(answer), _)) => {
             return Err((
                 [
                     ("content-type", "application/x-git-receive-pack-result"),
@@ -100,7 +106,7 @@ pub(crate) async fn admit(
             return Err((StatusCode::BAD_REQUEST, m).into_response());
         }
         Err(e) => return Err(failed(e)),
-    }
+    };
 
     let file = tokio::fs::File::open(&spooled)
         .await
@@ -118,7 +124,8 @@ pub(crate) async fn admit(
             Err(e) => Some((Err(e), None)),
         }
     });
-    Ok(Request::from_parts(parts, Body::from_stream(stream)))
+    let request = Request::from_parts(parts, Body::from_stream(stream));
+    Ok((request, held))
 }
 
 /// Store the request. `false` once it is larger than `limit` (0 is none);
@@ -162,6 +169,7 @@ fn check(
         directory: &directory,
         who,
         repo,
+        lfs: &state.projects.store.lfs(repo)?,
     };
     let mut verdict = gate.check_names(&commands.updates);
     if verdict.is_ok() && gate.needs_objects(&commands.updates) {

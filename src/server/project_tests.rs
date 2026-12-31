@@ -17,13 +17,13 @@ use crate::identity::{Role, Scope, SubjectKind, UserKind};
 use crate::project::git::Git;
 
 const ROOT_PASSWORD: &str = "test-password";
-const REPO: &str = "demo";
+pub(super) const REPO: &str = "demo";
 
-struct Server {
-    state: AppState,
-    root: PathBuf,
-    port: u16,
-    work: PathBuf,
+pub(super) struct Server {
+    pub(super) state: AppState,
+    pub(super) root: PathBuf,
+    pub(super) port: u16,
+    pub(super) work: PathBuf,
 }
 
 impl Drop for Server {
@@ -32,7 +32,7 @@ impl Drop for Server {
     }
 }
 
-fn git_in(dir: &Path, args: &[&str]) -> (bool, String) {
+pub(super) fn git_in(dir: &Path, args: &[&str]) -> (bool, String) {
     let out = Command::new("git")
         .args([
             "-c",
@@ -57,7 +57,7 @@ fn git_in(dir: &Path, args: &[&str]) -> (bool, String) {
 impl Server {
     /// A registered repository with one commit on `main`, and `ann` (owner
     /// of nothing), `dev`, `dev2` (developers) and `max` (maintainer).
-    async fn start(mode: ProtocolMode) -> Self {
+    pub(super) async fn start(mode: ProtocolMode) -> Self {
         let root = std::env::temp_dir().join(format!(
             "gitgit-test-project-{}",
             uuid::Uuid::new_v4().simple()
@@ -104,7 +104,7 @@ impl Server {
         server
     }
 
-    fn token(&self, user: &str) -> String {
+    pub(super) fn token(&self, user: &str) -> String {
         if user == "admin" {
             return ROOT_PASSWORD.to_string();
         }
@@ -122,13 +122,13 @@ impl Server {
             .secret
     }
 
-    fn git(&self, args: &[&str]) -> String {
+    pub(super) fn git(&self, args: &[&str]) -> String {
         let (ok, out) = git_in(&self.work, args);
         assert!(ok, "git {args:?}: {out}");
         out.trim().to_string()
     }
 
-    fn commit(&self, message: &str, files: &[(&str, &str)]) {
+    pub(super) fn commit(&self, message: &str, files: &[(&str, &str)]) {
         for (path, content) in files {
             let path = self.work.join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -139,7 +139,7 @@ impl Server {
     }
 
     /// Start `branch` at `from` with one commit.
-    fn branch(&self, branch: &str, from: &str, files: &[(&str, &str)]) {
+    pub(super) fn branch(&self, branch: &str, from: &str, files: &[(&str, &str)]) {
         self.git(&["checkout", "-q", "-B", branch, from]);
         self.commit(branch, files);
     }
@@ -160,7 +160,7 @@ impl Server {
         .unwrap()
     }
 
-    async fn push_ok(&self, user: &str, spec: &str) {
+    pub(super) async fn push_ok(&self, user: &str, spec: &str) {
         let (ok, out) = self.push(user, &[spec]).await;
         assert!(ok, "{user} {spec}: {out}");
     }
@@ -172,7 +172,13 @@ impl Server {
         assert!(out.contains(why), "{user} {args:?}: {out}");
     }
 
-    async fn api(&self, user: &str, method: &str, path: &str, body: Value) -> (u16, Value) {
+    pub(super) async fn api(
+        &self,
+        user: &str,
+        method: &str,
+        path: &str,
+        body: Value,
+    ) -> (u16, Value) {
         let basic = base64::engine::general_purpose::STANDARD
             .encode(format!("{user}:{}", self.token(user)));
         let mut req = Request::builder()
@@ -198,21 +204,21 @@ impl Server {
         )
     }
 
-    async fn ok(&self, user: &str, method: &str, path: &str, body: Value) -> Value {
+    pub(super) async fn ok(&self, user: &str, method: &str, path: &str, body: Value) -> Value {
         let (status, out) = self.api(user, method, path, body).await;
         assert!(status < 300, "{user} {method} {path}: {status} {out}");
         out
     }
 
     /// Replace one settings section.
-    async fn set(&self, section: &str, value: Value) {
+    pub(super) async fn set(&self, section: &str, value: Value) {
         let revision = self.ok("max", "GET", "/settings", Value::Null).await["revision"].clone();
         let body = json!({ "revision": revision, "value": value });
         self.ok("max", "PUT", &format!("/settings/{section}"), body)
             .await;
     }
 
-    async fn open_mr(&self, user: &str, source: &str) -> (String, Value) {
+    pub(super) async fn open_mr(&self, user: &str, source: &str) -> (String, Value) {
         let body = json!({ "title": source, "source_branch": source, "target_branch": "main" });
         let mr = self.ok(user, "POST", "/merge_requests", body).await;
         (format!("/merge_requests/{}", mr["iid"]), mr)
@@ -244,7 +250,7 @@ fn role(role: Option<&str>) -> Value {
     json!({ "role": role })
 }
 
-const BOTH: [ProtocolMode; 2] = [ProtocolMode::Git, ProtocolMode::Ours];
+pub(super) const BOTH: [ProtocolMode; 2] = [ProtocolMode::Git, ProtocolMode::Ours];
 
 /// The git address of a repository for `user`; created over the API, as
 /// `admin`, if it is not there.

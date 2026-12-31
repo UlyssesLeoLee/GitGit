@@ -393,6 +393,7 @@ describe('repository rules', () => {
         prevent_committer_approval: false,
         reset_approvals_on_push: true,
       },
+      lfs: { enabled: true, max_file_size_mb: 0 },
     };
     fn('getSettings').mockResolvedValue(settings);
     fn('putSettings').mockResolvedValue({ ...settings, revision: 5 });

@@ -97,6 +97,7 @@ use crate::identity::{Decision, Principal, Role, Scope};
 use crate::repo;
 use crate::repo::DiffTarget;
 use crate::server::access;
+use crate::server::files_api;
 use crate::server::http::AppState;
 use crate::server::identity_api;
 use crate::server::project_api;
@@ -428,7 +429,8 @@ pub fn build_api_router(state: AppState) -> Router<AppState> {
     let protected = Router::new()
         .route("/repos", get(list_repos).post(identity_api::create_repo))
         .merge(with_role(
-            code.merge(project_api::reader_routes()),
+            code.merge(project_api::reader_routes())
+                .merge(files_api::reader_routes()),
             Role::Reporter,
         ))
         .merge(with_role(
@@ -437,6 +439,7 @@ pub fn build_api_router(state: AppState) -> Router<AppState> {
                 .merge(project_api::maintainer_routes()),
             Role::Maintainer,
         ))
+        .merge(with_role(files_api::developer_routes(), Role::Developer))
         .merge(with_role(identity_api::owner_routes(), Role::Owner))
         .merge(identity_api::account_routes())
         .merge(admin)
@@ -445,7 +448,11 @@ pub fn build_api_router(state: AppState) -> Router<AppState> {
             require_api_auth,
         ));
 
-    Router::new().route("/health", get(health)).merge(protected)
+    Router::new()
+        .route("/health", get(health))
+        // The address is the credential: a browser sends none for a video.
+        .route("/media/:ticket/*path", get(crate::server::media::serve))
+        .merge(protected)
 }
 
 // ─── Auth enforcement ──────────────────────────────────────────────────────
