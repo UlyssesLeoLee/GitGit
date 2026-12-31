@@ -307,6 +307,8 @@ gitgit lfs prune demo             # 列出不再被引用的内容；加 --delet
 | GET | `/api/repos/:name/members` |
 | PUT / DELETE | `/api/repos/:name/members/{user,team}/:subject` |
 | PUT | `/api/repos/:name/visibility` |
+| GET | `/api/repos/:name/tree` · `/file` · `/versions` · `/media`（文件、历史版本、预览地址） |
+| POST | `/api/repos/:name/uploads` · `/commits` · `/restore`（提交与恢复，见下） |
 | GET | `/api/user` · `/api/users` · `/api/teams` · `/api/audit`（仅管理员） |
 | PUT / DELETE | `/api/users/:user` · `/api/teams/:team` · `/api/teams/:team/members/:user`（仅管理员） |
 | GET / POST | `/api/users/:user/tokens` |
@@ -321,6 +323,40 @@ Git 自身的 smart-HTTP 路由由 `src/server/http.rs` 的 `build_router()` 提
 `/api/*` 自 2026-10-05 起强制鉴权（`GET /api/health` 除外）：引导管理员的密码，
 或用户的访问令牌（Basic 或 Bearer）。`/api/vault/*` 只对管理员开放。引导管理员的
 凭据来源见 [P0 一节](#p0--http-api-鉴权已关闭)。
+
+#### 不用 git 提交文件、恢复版本
+
+给不能运行 `git` 的程序用，设计见 [ADR-0035](docs/adr/0035-commit-and-restore-api.md)。需要 Developer 角色和带 `api` 权限的令牌；
+受保护分支、推送规则和文件锁与 `git push` 完全一样。以下请求都在 `/api/repos/demo` 之下，请求头带 `Authorization: Bearer <令牌>`。
+
+1. **上传**。`POST /uploads`，正文就是文件内容，返回 `{"oid": "…", "size": 123}`。小文件可以跳过这步，直接写在提交里。
+2. **提交**。`POST /commits`，全部成功或全部不发生：
+
+   ```json
+   {
+     "branch": "main",
+     "head": "<你看到的提交；分支已前进时返回 409，可省略>",
+     "message": "第二版角色",
+     "lfs_track": ["assets/**", "*.mp4"],
+     "actions": [
+       { "action": "put", "path": "assets/hero.glb", "upload": { "oid": "…", "size": 123 } },
+       { "action": "put", "path": "workflow.json", "text": "{}" },
+       { "action": "move", "from": "old.png", "to": "new.png" },
+       { "action": "delete", "path": "unused.png" }
+     ]
+   }
+   ```
+
+   还有 `create`（已存在则报错）和 `update`（不存在则报错）；内容也可以用 `base64`。新建分支时加 `"start": "main"`。
+3. **找版本**。`GET /versions?ref=main&path=assets/hero.glb` 列出一个文件的所有版本。
+4. **恢复**。`POST /restore`，生成一次新提交，历史不变，所以还能再恢复回来：
+
+   ```json
+   { "branch": "main", "commit": "<旧提交>", "paths": [{ "path": "assets/hero.glb" }], "dry_run": true }
+   ```
+
+   `path` 可以是文件夹；当时叫别的名字就加 `"from": "旧名"`；恢复整个项目用 `"everything": true` 代替 `paths`。
+   `dry_run` 只列出会变的文件，去掉它才真正恢复。
 
 ### 桌面端
 

@@ -11,7 +11,7 @@ use std::path::Path;
 use tower::ServiceExt;
 
 /// CI has to run these; a computer without git-lfs may not be able to.
-fn lfs_is_missing() -> bool {
+pub(super) fn lfs_is_missing() -> bool {
     let (ok, out) = git_in(Path::new("."), &["lfs", "version"]);
     assert!(ok || std::env::var_os("CI").is_none(), "git-lfs: {out}");
     if !ok {
@@ -20,7 +20,7 @@ fn lfs_is_missing() -> bool {
     !ok
 }
 
-fn url(s: &Server, user: &str) -> String {
+pub(super) fn url(s: &Server, user: &str) -> String {
     let (token, port) = (s.token(user), s.port);
     format!("http://{user}:{token}@127.0.0.1:{port}/repos/{REPO}.git")
 }
@@ -36,7 +36,7 @@ async fn git(dir: &Path, args: &[&str]) -> (bool, String) {
     .unwrap()
 }
 
-async fn git_ok(dir: &Path, args: &[&str]) -> String {
+pub(super) async fn git_ok(dir: &Path, args: &[&str]) -> String {
     let (ok, out) = git(dir, args).await;
     assert!(ok, "git {args:?}: {out}");
     out
@@ -64,14 +64,14 @@ async fn commit(dir: &Path, files: &[(&str, &[u8])], message: &str) {
     git_ok(dir, &["commit", "-q", "-m", message]).await;
 }
 
-fn film(seed: u8, len: usize) -> Vec<u8> {
+pub(super) fn film(seed: u8, len: usize) -> Vec<u8> {
     (0..len)
         .map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed) ^ (i >> 8) as u8)
         .collect()
 }
 
 /// Any request on the router, as `user`.
-async fn raw(
+pub(super) async fn raw(
     s: &Server,
     user: Option<&str>,
     method: &str,
@@ -100,7 +100,7 @@ async fn raw(
     (status, headers, body.to_vec())
 }
 
-fn parsed(raw: &[u8]) -> Value {
+pub(super) fn parsed(raw: &[u8]) -> Value {
     serde_json::from_slice(raw).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(raw)))
 }
 

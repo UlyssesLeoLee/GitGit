@@ -3,6 +3,9 @@
 pub mod access;
 pub mod api;
 pub mod auth;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod commit_tests;
 mod console;
 mod files_api;
 pub mod http;

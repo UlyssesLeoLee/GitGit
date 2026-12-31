@@ -19,6 +19,7 @@ use crate::lfs::LfsStore;
 
 pub mod codeowners;
 pub mod command;
+pub mod commit;
 pub mod diff;
 pub mod files;
 pub mod git;

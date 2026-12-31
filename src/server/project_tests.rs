@@ -224,12 +224,12 @@ impl Server {
         (format!("/merge_requests/{}", mr["iid"]), mr)
     }
 
-    fn server_sha(&self, branch: &str) -> Option<String> {
+    pub(super) fn server_sha(&self, branch: &str) -> Option<String> {
         let path = self.state.config.repo_path(REPO).unwrap();
         Git::open(&path).unwrap().branch(branch).unwrap()
     }
 
-    fn server_file(&self, commit: &str, path: &str) -> String {
+    pub(super) fn server_file(&self, commit: &str, path: &str) -> String {
         let repo = self.state.config.repo_path(REPO).unwrap();
         let raw = Git::open(&repo).unwrap().file_at(commit, path).unwrap();
         String::from_utf8(raw.unwrap()).unwrap()

@@ -29,7 +29,7 @@ use super::rules::{invalid, refused, wildcard, MergeMethod, Settings};
 use super::{ProjectStore, RepoLock};
 
 const MAX_TITLE: usize = 255;
-const MAX_TEXT: usize = 1024 * 1024;
+pub(super) const MAX_TEXT: usize = 1024 * 1024;
 /// GitLab's limit for resolving a file in the browser.
 const MAX_CONFLICT_BYTES: usize = 200 * 1024;
 
@@ -46,10 +46,10 @@ pub struct Project<'a> {
     svc: &'a Projects,
     repo: &'a str,
     who: &'a Principal,
-    git: Git,
-    settings: Settings,
+    pub(super) git: Git,
+    pub(super) settings: Settings,
     directory: Directory,
-    lfs: LfsStore,
+    pub(super) lfs: LfsStore,
     _lock: RepoLock,
 }
 
@@ -372,7 +372,7 @@ fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or_default()
 }
 
-fn check_text(what: &str, text: &str, max: usize, required: bool) -> Result<()> {
+pub(super) fn check_text(what: &str, text: &str, max: usize, required: bool) -> Result<()> {
     if required && text.trim().is_empty() {
         return Err(invalid(&format!("{what} is empty")));
     }
@@ -402,10 +402,22 @@ impl Projects {
             _lock: lock,
         })
     }
+
+    /// For writing files: until the second value is dropped, no stored
+    /// large file is removed, as during a push.
+    pub fn open_to_commit<'a>(
+        &'a self,
+        who: &'a Principal,
+        repo: &'a str,
+        path: PathBuf,
+    ) -> Result<(Project<'a>, super::RepoLock)> {
+        let pushing = self.store.pushing(repo)?;
+        Ok((self.open(who, repo, path)?, pushing))
+    }
 }
 
 impl Project<'_> {
-    fn gate(&self) -> Gate<'_> {
+    pub(super) fn gate(&self) -> Gate<'_> {
         Gate {
             git: &self.git,
             settings: &self.settings,
@@ -416,7 +428,7 @@ impl Project<'_> {
         }
     }
 
-    fn me(&self) -> &str {
+    pub(super) fn me(&self) -> &str {
         self.who.name()
     }
 
@@ -1401,9 +1413,17 @@ impl Project<'_> {
 
     /// Move the source branch, under the same rules as a push.
     fn move_source(&self, mr: &mut MergeRequest, new: &str) -> Result<()> {
+        self.move_branch(&mr.source_branch, Some(&mr.head_sha), new)?;
+        self.sync(mr)?;
+        Ok(())
+    }
+
+    /// Move a branch to a commit made here, or create it, under the same
+    /// rules as a push.
+    pub(super) fn move_branch(&self, branch: &str, old: Option<&str>, new: &str) -> Result<()> {
         let update = RefUpdate {
-            name: format!("refs/heads/{}", mr.source_branch),
-            old: Some(mr.head_sha.clone()),
+            name: format!("refs/heads/{branch}"),
+            old: old.map(str::to_string),
             new: Some(new.to_string()),
         };
         let updates = [update];
@@ -1417,10 +1437,7 @@ impl Project<'_> {
             self.repo,
             &format!("web {}", update.describe()),
         )?;
-        self.git
-            .update_ref(&update.name, Some(new), Some(&mr.head_sha))?;
-        self.sync(mr)?;
-        Ok(())
+        self.git.update_ref(&update.name, Some(new), old)
     }
 
     fn need_source(&self, mr: &MergeRequest) -> Result<()> {

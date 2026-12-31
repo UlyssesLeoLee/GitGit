@@ -4,7 +4,9 @@
 //! The router has checked that the caller may read the repository. What
 //! else they may do is decided by [`crate::project::service`].
 
-use axum::extract::{Path, Query, State};
+use std::path::PathBuf;
+
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -13,12 +15,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{GitGitError, Result};
 use crate::identity::Principal;
+use crate::project::commit::{NewCommit, Restore};
 use crate::project::mr::State as MrState;
 use crate::project::service::{
-    Changes, MergeOptions, NewMergeRequest, NewThread, Project, Resolution, Review, SuggestionRef,
+    Changes, MergeOptions, NewMergeRequest, NewThread, Project, Projects, Resolution, Review,
+    SuggestionRef,
 };
 use crate::server::api::{api_error, normalize_repo_name, resolve_repo};
 use crate::server::http::AppState;
+
+/// A commit with its content in the request; more than this is uploaded.
+const MAX_COMMIT_BYTES: usize = 32 * 1024 * 1024;
 
 /// Routes behind the reporter layer.
 pub(crate) fn reader_routes() -> Router<AppState> {
@@ -50,6 +57,14 @@ pub(crate) fn maintainer_routes() -> Router<AppState> {
     Router::new().route("/repos/:name/settings/:section", put(put_settings))
 }
 
+/// Routes behind the developer layer (ADR-0035).
+pub(crate) fn developer_routes() -> Router<AppState> {
+    Router::new()
+        .route("/repos/:name/commits", post(commit_files))
+        .route("/repos/:name/restore", post(restore))
+        .layer(DefaultBodyLimit::max(MAX_COMMIT_BYTES))
+}
+
 /// Run something on the repository, off the async threads: it takes a file
 /// lock and starts processes.
 async fn on_project<T, F>(
@@ -63,6 +78,17 @@ where
     T: Serialize + Send + 'static,
     F: FnOnce(&Project<'_>) -> Result<T> + Send + 'static,
 {
+    in_project(state, name, status, move |projects, name, path| {
+        projects.open(&who, name, path).and_then(|p| f(&p))
+    })
+    .await
+}
+
+async fn in_project<T, F>(state: AppState, name: String, status: StatusCode, f: F) -> Response
+where
+    T: Serialize + Send + 'static,
+    F: FnOnce(&Projects, &str, PathBuf) -> Result<T> + Send + 'static,
+{
     let name = match normalize_repo_name(&name) {
         Ok(n) => n,
         Err(resp) => return resp,
@@ -71,11 +97,9 @@ where
         Ok(p) => p,
         Err(resp) => return resp,
     };
-    let done = tokio::task::spawn_blocking(move || {
-        state.projects.open(&who, &name, path).and_then(|p| f(&p))
-    })
-    .await
-    .unwrap_or_else(|e| Err(GitGitError::Http(format!("project task: {e}"))));
+    let done = tokio::task::spawn_blocking(move || f(&state.projects, &name, path))
+        .await
+        .unwrap_or_else(|e| Err(GitGitError::Http(format!("project task: {e}"))));
     match done {
         Ok(body) => (status, Json(body)).into_response(),
         Err(e) => {
@@ -95,6 +119,34 @@ where
 
 type Repo = Path<String>;
 type Mr = Path<(String, u64)>;
+
+// ─── Files ────────────────────────────────────────────────────────────────
+
+async fn commit_files(
+    State(state): State<AppState>,
+    Extension(who): Extension<Principal>,
+    Path(name): Repo,
+    Json(body): Json<NewCommit>,
+) -> Response {
+    in_project(state, name, StatusCode::OK, move |projects, name, path| {
+        let (project, _pushing) = projects.open_to_commit(&who, name, path)?;
+        project.commit_files(body)
+    })
+    .await
+}
+
+async fn restore(
+    State(state): State<AppState>,
+    Extension(who): Extension<Principal>,
+    Path(name): Repo,
+    Json(body): Json<Restore>,
+) -> Response {
+    in_project(state, name, StatusCode::OK, move |projects, name, path| {
+        let (project, _pushing) = projects.open_to_commit(&who, name, path)?;
+        project.restore(body)
+    })
+    .await
+}
 
 // ─── Rules ────────────────────────────────────────────────────────────────
 

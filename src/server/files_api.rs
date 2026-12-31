@@ -3,6 +3,9 @@
 //! The router has checked that the caller may read the repository, and for
 //! [`developer_routes`] that they may write to it.
 
+use std::io::ErrorKind;
+
+use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -18,7 +21,7 @@ use crate::project::files;
 use crate::project::git::Git;
 use crate::server::api::{api_error, normalize_repo_name, resolve_repo};
 use crate::server::http::AppState;
-use crate::server::lfs::{lock_file, unlock_file};
+use crate::server::lfs::{lock_file, receive, unlock_file, Refused};
 
 const DEFAULT_VERSIONS: usize = 50;
 
@@ -35,6 +38,51 @@ pub(crate) fn developer_routes() -> Router<AppState> {
     Router::new()
         .route("/repos/:name/locks", post(lock))
         .route("/repos/:name/locks/:id", delete(unlock))
+        .route("/repos/:name/uploads", post(upload))
+}
+
+/// Keep the request's body as a large file, for a commit to name.
+async fn upload(State(state): State<AppState>, Path(name): Path<String>, body: Body) -> Response {
+    let name = match normalize_repo_name(&name) {
+        Ok(n) => n,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = resolve_repo(&state.config, &name) {
+        return resp;
+    }
+    let store = &state.projects.store;
+    let settings = match store.settings(&name) {
+        Ok(s) if s.lfs.enabled => s.lfs,
+        Ok(_) => {
+            return api_error(GitGitError::Conflict(
+                "Git LFS is turned off for this repository".into(),
+            ));
+        }
+        Err(e) => return api_error(e),
+    };
+    let to = match store.lfs(&name).and_then(|lfs| lfs.upload_any()) {
+        Ok(to) => to,
+        Err(e) => return api_error(e),
+    };
+    let refuse = |status: StatusCode, code: &str, error: String| {
+        (status, Json(json!({ "error": error, "code": code }))).into_response()
+    };
+    match receive(to, body, &settings).await {
+        Ok(pointer) => (StatusCode::CREATED, Json(pointer)).into_response(),
+        Err(Refused::TooLarge) => {
+            let m = format!("larger than {} MB", settings.max_file_size_mb);
+            refuse(StatusCode::PAYLOAD_TOO_LARGE, "too_large", m)
+        }
+        Err(Refused::Incomplete) => {
+            api_error(GitGitError::InvalidRequest("the file is incomplete".into()))
+        }
+        Err(Refused::Failed(GitGitError::Io(e))) if e.kind() == ErrorKind::StorageFull => {
+            tracing::error!(error = %e, "no room for a large file");
+            let m = "the server's disk is full".to_string();
+            refuse(StatusCode::INSUFFICIENT_STORAGE, "disk_full", m)
+        }
+        Err(Refused::Failed(e)) => api_error(e),
+    }
 }
 
 /// Open the repository off the async threads: this reads files and starts
