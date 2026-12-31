@@ -282,6 +282,32 @@ impl Default for MergeSettings {
     }
 }
 
+/// Git LFS for one repository.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LfsSettings {
+    /// Off: no large files are taken or served, and pointers are pushed
+    /// like any other file.
+    pub enabled: bool,
+    /// The largest single file, 0 for no limit.
+    pub max_file_size_mb: u64,
+}
+
+impl Default for LfsSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_file_size_mb: 0,
+        }
+    }
+}
+
+impl LfsSettings {
+    pub fn too_large(&self, size: u64) -> bool {
+        self.max_file_size_mb > 0 && size > self.max_file_size_mb.saturating_mul(1024 * 1024)
+    }
+}
+
 /// Everything a repository enforces. Absent on disk means no rules.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -297,6 +323,8 @@ pub struct Settings {
     pub push_rules: PushRules,
     #[serde(default)]
     pub merge_requests: MergeSettings,
+    #[serde(default)]
+    pub lfs: LfsSettings,
 }
 
 /// The rules that match one branch, combined.

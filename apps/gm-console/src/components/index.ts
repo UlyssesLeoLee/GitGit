@@ -11,6 +11,7 @@ export { Sidebar } from './Sidebar';
 export { AppShell } from './AppShell';
 export { LoginGate } from './LoginGate';
 export { RepoHeader } from './RepoHeader';
+export { Icon } from './Icon';
 export { Avatar } from './Avatar';
 export { Breadcrumbs, RepoCrumbs } from './Breadcrumbs';
 export { Mascot } from './Mascot';

@@ -7,3 +7,4 @@ export * as vault from './vault';
 export * as health from './health';
 export * as projects from './projects';
 export * as identity from './identity';
+export * as files from './files';

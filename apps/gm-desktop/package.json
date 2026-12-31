@@ -2,7 +2,7 @@
   "name": "gm-desktop",
   "private": true,
   "license": "AGPL-3.0",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "type": "module",
   "description": "Local desktop shell for gitgit MVP (per ADR-0020)",
   "scripts": {
@@ -53,7 +53,7 @@
     "overrides": {
       "postcss-selector-parser": "7.1.8",
       "parse5@>=7.0.0 <8.0.0": "8.1.1",
-      "minimatch@>=10.0.0 <11.0.0": "11.0.10",
+      "minimatch@>=10.0.0 <11.0.0": "11.0.25",
       "flat-cache@>=3.0.0 <4.0.0": "4.0.1"
     }
   }

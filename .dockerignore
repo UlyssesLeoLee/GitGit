@@ -1,0 +1,11 @@
+*
+!Cargo.toml
+!Cargo.lock
+!LICENSE
+!src
+!deploy/server/CORRESPONDING-SOURCE.md
+!apps/gm-console
+apps/gm-console/node_modules
+apps/gm-console/dist
+apps/gm-console/coverage
+apps/gm-console/.env*

@@ -22,6 +22,8 @@ use super::mr::{
     split_draft, suggestions, Approval, MergeRequest, Merged, Note, Position, Side, State, Thread,
     Version,
 };
+use crate::lfs::LfsStore;
+
 use super::push::{check_branch_name, Gate, RefUpdate, MR_REFS};
 use super::rules::{invalid, refused, wildcard, MergeMethod, Settings};
 use super::{ProjectStore, RepoLock};
@@ -47,6 +49,7 @@ pub struct Project<'a> {
     git: Git,
     settings: Settings,
     directory: Directory,
+    lfs: LfsStore,
     _lock: RepoLock,
 }
 
@@ -395,6 +398,7 @@ impl Projects {
             git: Git::open(&path)?,
             settings: self.store.settings_locked(repo)?,
             directory,
+            lfs: self.store.lfs(repo)?,
             _lock: lock,
         })
     }
@@ -408,6 +412,7 @@ impl Project<'_> {
             directory: &self.directory,
             who: self.who,
             repo: self.repo,
+            lfs: &self.lfs,
         }
     }
 
@@ -763,6 +768,14 @@ impl Project<'_> {
         } else {
             check("no_conflicts", true, String::new());
         }
+        if !mr.base_sha.is_empty() {
+            let paths = self.git.changed_paths(&mr.base_sha, &mr.head_sha)?;
+            match self.gate().check_unlocked(&paths) {
+                Ok(()) => check("not_locked", true, String::new()),
+                Err(GitGitError::Forbidden(why)) => check("not_locked", false, why),
+                Err(e) => return Err(e),
+            }
+        }
         let waiting: Vec<&str> = rules
             .iter()
             .filter(|r| !r.satisfied)
@@ -835,7 +848,7 @@ impl Project<'_> {
                 "the two branches have no common history".to_string(),
             ));
         }
-        diff::between(&self.git, &base, &head)
+        diff::between(&self.git, &self.lfs, &base, &head)
     }
 
     pub fn branches(&self) -> Result<Vec<BranchView>> {

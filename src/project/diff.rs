@@ -4,7 +4,9 @@ use serde::Serialize;
 
 use crate::error::{GitGitError, Result};
 
-use super::git::Git;
+use super::files::{self, Blob};
+use super::git::{Git, ZERO_ID};
+use crate::lfs::LfsStore;
 
 /// More than this in one answer helps nobody read it.
 const MAX_PATCH_BYTES: u64 = 4 * 1024 * 1024;
@@ -37,9 +39,13 @@ pub struct FileDiff {
     /// Too large to show here.
     pub truncated: bool,
     pub hunks: Vec<Hunk>,
+    /// What the file was before and is after, for a file whose lines say
+    /// nothing.
+    pub old_blob: Option<Blob>,
+    pub new_blob: Option<Blob>,
 }
 
-pub fn between(git: &Git, base: &str, head: &str) -> Result<Vec<FileDiff>> {
+pub fn between(git: &Git, lfs: &LfsStore, base: &str, head: &str) -> Result<Vec<FileDiff>> {
     let raw = git.run(&[
         "diff",
         "--raw",
@@ -51,7 +57,7 @@ pub fn between(git: &Git, base: &str, head: &str) -> Result<Vec<FileDiff>> {
         head,
         "--",
     ])?;
-    let mut files = parse_raw(&raw)?;
+    let (mut files, ids) = parse_raw(&raw)?;
     let (patch, complete) = git.run_capped(
         &[
             "diff",
@@ -88,14 +94,29 @@ pub fn between(git: &Git, base: &str, head: &str) -> Result<Vec<FileDiff>> {
             }
         }
     }
+    let all: Vec<&str> = ids
+        .iter()
+        .flat_map(|(a, b)| [a.as_str(), b.as_str()])
+        .filter(|id| *id != ZERO_ID)
+        .collect();
+    let blobs = files::blobs(git, lfs, &all)?;
+    for (file, (old, new)) in files.iter_mut().zip(&ids) {
+        file.old_blob = blobs.get(old).cloned();
+        file.new_blob = blobs.get(new).cloned();
+    }
     Ok(files)
 }
 
-fn parse_raw(raw: &[u8]) -> Result<Vec<FileDiff>> {
+/// The files, and the blob each was and is.
+#[allow(clippy::type_complexity)]
+fn parse_raw(raw: &[u8]) -> Result<(Vec<FileDiff>, Vec<(String, String)>)> {
     let fields = super::git::split_nul(raw);
     let mut fields = fields.into_iter();
-    let mut out = Vec::new();
+    let (mut out, mut ids) = (Vec::new(), Vec::new());
     while let Some(meta) = fields.next() {
+        // `:<mode> <mode> <id> <id> <letter>`
+        let id = |n| meta.split(' ').nth(n).unwrap_or_default().to_string();
+        ids.push((id(2), id(3)));
         let letter = meta.rsplit(' ').next().and_then(|s| s.chars().next());
         let status = match letter {
             Some('A') => "added",
@@ -121,9 +142,11 @@ fn parse_raw(raw: &[u8]) -> Result<Vec<FileDiff>> {
             binary: false,
             truncated: false,
             hunks: Vec::new(),
+            old_blob: None,
+            new_blob: None,
         });
     }
-    Ok(out)
+    Ok((out, ids))
 }
 
 /// Every line of content starts with a space, `+`, `-` or `\`, so a line
@@ -269,7 +292,7 @@ mod tests {
         let patch = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1,2 @@\n-diff --git a/y b/y\n+one\n+@@ -1 +1 @@\n";
         let chunks = split_files(patch);
         assert_eq!(chunks.len(), 1);
-        let mut file = parse_raw(b":100644 100644 a b M\0x\0").unwrap().remove(0);
+        let mut file = parse_raw(b":100644 100644 a b M\0x\0").unwrap().0.remove(0);
         read_patch(chunks[0], &mut file);
         assert_eq!((file.additions, file.deletions), (2, 1));
         assert_eq!(file.hunks.len(), 1);

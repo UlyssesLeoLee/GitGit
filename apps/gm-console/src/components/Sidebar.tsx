@@ -69,7 +69,9 @@ export function Sidebar({ open, onClose }: SidebarProps) {
     });
     project = [
       page('', 'nav.overview', 'overview'),
+      page('/files', 'nav.files', 'folder'),
       page('/merge_requests', 'nav.mergeRequests', 'merge'),
+      page('/large_files', 'nav.largeFiles', 'video'),
       page('/members', 'nav.members', 'members'),
       page('/settings', 'nav.rules', 'rules'),
     ];
