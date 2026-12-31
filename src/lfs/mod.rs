@@ -225,14 +225,15 @@ impl LfsStore {
         Ok(self.size(&pointer.oid)? == Some(pointer.size))
     }
 
-    /// The size of an object a client need not send again. It counts as new
-    /// from here on, so that [`Self::prune`] leaves it for the push that
-    /// names it.
-    pub fn reuse(&self, oid: &str) -> Result<Option<u64>> {
+    /// The size of an object a client is about to name. If it is the
+    /// announced one, the client need not send the object again, and it
+    /// counts as new from here on, so that [`Self::prune`] leaves it for
+    /// the push that names it.
+    pub fn reuse(&self, oid: &str, announced: u64) -> Result<Option<u64>> {
         let guard = self.removals()?;
         guard.lock_shared()?;
         let size = self.size(oid)?;
-        if size.is_some() {
+        if size == Some(announced) {
             let file = std::fs::OpenOptions::new()
                 .append(true)
                 .open(self.path(oid)?)?;

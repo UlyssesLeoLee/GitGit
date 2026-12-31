@@ -569,7 +569,16 @@ async fn a_merge_request_shows_which_content_changed_and_unused_content_can_go()
     let pruned = std::thread::spawn(move || of.prune(&at, zero, true));
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     let unused = hex::encode(sha2::Sha256::digest("unused"));
-    assert_eq!(store.reuse(&unused).unwrap(), Some(6));
+    // A wrong size is refused, and does not make the object count as new.
+    let changed = || {
+        let at = store.path(&unused).unwrap();
+        std::fs::metadata(at).unwrap().modified().unwrap()
+    };
+    let before = changed();
+    assert_eq!(store.reuse(&unused, 7).unwrap(), Some(6));
+    assert_eq!(changed(), before);
+    assert_eq!(store.reuse(&unused, 6).unwrap(), Some(6));
+    assert!(changed() > before);
     drop(reusing);
     assert_eq!(pruned.join().unwrap().unwrap().objects, 0);
     // A push that was checked keeps its content until it is through.
