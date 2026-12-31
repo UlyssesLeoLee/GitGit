@@ -218,10 +218,25 @@ cargo clippy --all-targets -- -D warnings
 
 `Cargo.toml` 开启了 `unsafe_code = "forbid"` 与 `clippy::unwrap_used`/`expect_used`/`panic` 的 `deny`。
 
+### 部署到自己的机器
+
+```bash
+# Linux（系统服务）；macOS 去掉 sudo
+curl -fsSL https://github.com/UlyssesLeoLee/GitGit/releases/latest/download/install.sh | sudo sh
+```
+
+```powershell
+# Windows
+irm https://github.com/UlyssesLeoLee/GitGit/releases/latest/download/install.ps1 | iex
+```
+
+安装包从 v0.4.0 起提供；现在就要用，可以走 Docker。对外开放、HTTPS、升级、备份与卸载见
+[部署说明](deploy/server/README.md)，设计见 [ADR-0034](docs/adr/0034-self-hosted-server.md)。
+
 ### 根 crate：跑起来
 
 ```bash
-gitgit init <name>               # 在 ./repos/ 下建一个裸仓库
+gitgit init-repo <name>          # 在 ./repos/ 下建一个裸仓库
 gitgit list                      # 列出仓库
 gitgit serve                     # 启动 HTTP server
 gitgit key set openai <secret>   # 写入凭据保险库

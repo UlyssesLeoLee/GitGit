@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{Path, Request, State};
-use axum::http::{header, HeaderValue, Response, StatusCode};
+use axum::http::{header, HeaderValue, Method, Response, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
@@ -203,8 +203,14 @@ pub fn build_router(state: AppState) -> Router {
                 .post(handle_repo_any)
                 .put(handle_repo_any),
         )
-        .nest("/api", api)
+        // Its own fallback, or an unknown address would get the console.
+        .nest("/api", api.fallback(|| async { StatusCode::NOT_FOUND }))
+        .fallback(console)
         .with_state(state)
+}
+
+async fn console(State(state): State<AppState>, request: Request) -> Response<Body> {
+    crate::server::console::serve(&state, request.method(), request.uri()).await
 }
 
 /// Look up the on-disk path of a bare repo, or 404.
@@ -303,6 +309,17 @@ async fn handle_repo_any(
     Path(key): Path<String>,
     request: Request,
 ) -> Response<Body> {
+    // The console has addresses below `/repos/` as well. None of them is one
+    // of Git's.
+    let for_git = key
+        .split_once('/')
+        .is_some_and(|(_, tail)| tail.starts_with("info/"));
+    if state.config.console_dir.is_some()
+        && matches!(*request.method(), Method::GET | Method::HEAD)
+        && !for_git
+    {
+        return console(State(state), request).await;
+    }
     let Some((name, tail)) = key.split_once('/') else {
         return bad_request(format!(
             "expected /repos/<name>.git/<endpoint>, got /repos/{key}"

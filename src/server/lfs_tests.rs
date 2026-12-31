@@ -185,6 +185,8 @@ async fn locked_file(mode: ProtocolMode) {
     commit(&dev, &[("ship.glb", b"two")], "mine").await;
     git_ok(&dev, &["push", "-q", "origin", "wip"]).await;
     let (mr, _) = s.open_mr("dev", "wip").await;
+    let start = ["push", "-q", "origin", "origin/main:refs/heads/rel"];
+    git_ok(&dev, &start).await;
 
     git_ok(&max, &["lfs", "lock", "ship.glb"]).await;
     let listed = git_ok(&dev, &["lfs", "locks"]).await;
@@ -204,6 +206,13 @@ async fn locked_file(mode: ProtocolMode) {
         !ok && out.contains("`ship.glb` is locked by `max`"),
         "{out}"
     );
+    // … nor by moving a branch to a commit that is here already …
+    let to_wip = ["push", "--no-verify", "origin", "origin/wip:rel"];
+    let (ok, out) = git(&dev, &to_wip).await;
+    assert!(
+        !ok && out.contains("`ship.glb` is locked by `max`"),
+        "{out}"
+    );
     // … and not by a merge of what was pushed before.
     let view = s.ok("dev", "GET", &mr, Value::Null).await;
     let mut checks = view["checks"].as_array().unwrap().iter();
@@ -217,6 +226,13 @@ async fn locked_file(mode: ProtocolMode) {
     git_ok(&dev, &["checkout", "-q", "-b", "free", "origin/main"]).await;
     commit(&dev, &[("b.txt", b"c")], "b").await;
     git_ok(&dev, &["push", "-q", "--no-verify", "origin", "free"]).await;
+
+    // So is catching up with what the owner did.
+    commit(&max, &[("ship.glb", b"four")], "the owner's").await;
+    git_ok(&max, &["push", "-q", "origin", "main"]).await;
+    git_ok(&dev, &["fetch", "-q", "origin"]).await;
+    let catch_up = ["push", "-q", "--no-verify", "origin", "origin/main:rel"];
+    git_ok(&dev, &catch_up).await;
 
     // Only the owner, or a maintainer who says so, takes it away.
     let (ok, _) = git(&dev, &["lfs", "unlock", "--force", "ship.glb"]).await;
@@ -546,7 +562,20 @@ async fn a_merge_request_shows_which_content_changed_and_unused_content_can_go()
     let zero = std::time::Duration::ZERO;
     assert_eq!(store.prune(&repo, day, true).unwrap().objects, 0);
     assert_eq!(store.prune(&repo, zero, false).unwrap().objects, 1);
-    assert_eq!(store.prune(&repo, zero, true).unwrap().bytes, 6);
+    // A push that was checked keeps its content until it is through.
+    let push = s.state.projects.store.pushing(REPO).unwrap();
+    let config = s.state.config.clone();
+    let prune = crate::lfs::command::LfsCommand::Prune {
+        repo: REPO.to_string(),
+        older_than_hours: 0,
+        delete: true,
+    };
+    let pruned = std::thread::spawn(move || crate::lfs::command::run(&config, prune));
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(!pruned.is_finished(), "pruned during a push");
+    drop(push);
+    let said = pruned.join().unwrap().unwrap();
+    assert_eq!(said, "1 files, 6 bytes deleted");
     let left = s.ok("rep", "GET", "/lfs", Value::Null).await;
     assert_eq!((&left["objects"], &left["bytes"]), (&json!(1), &json!(4)));
 }

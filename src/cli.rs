@@ -5,10 +5,7 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 
 use crate::cloud::DiskKind;
-use crate::config::{
-    VaultBackend, DEFAULT_BIND, DEFAULT_MAX_PUSH_SIZE_MB, DEFAULT_REPOS_DIR,
-    DEFAULT_VAULT_FILE_ROOT,
-};
+use crate::config::{VaultBackend, DEFAULT_MAX_PUSH_SIZE_MB};
 use crate::identity::command::{AccessCommand, TeamCommand, TokenCommand, UserCommand};
 use crate::lfs::command::LfsCommand;
 use crate::project::command::ProtectCommand;
@@ -23,23 +20,28 @@ use crate::project::command::ProtectCommand;
 )]
 pub struct Cli {
     /// Bind address for `serve`. Default: 127.0.0.1:8080 (loopback only;
-    /// pass `--bind 0.0.0.0:8080` to expose it on the network)
-    #[arg(long, global = true, default_value = DEFAULT_BIND)]
-    pub bind: String,
+    /// pass `--bind 0.0.0.0:8080` to expose it on the network).
+    /// Env override: `GITGIT_BIND`.
+    // No clap default here and below: a flag that repeats the default must
+    // still win over the environment.
+    #[arg(long, global = true)]
+    pub bind: Option<String>,
 
     /// Directory under which bare repos are stored. Default: ./repos
-    #[arg(long, global = true, default_value = DEFAULT_REPOS_DIR)]
-    pub repos_dir: PathBuf,
+    /// Env override: `GITGIT_REPOS_DIR`.
+    #[arg(long, global = true)]
+    pub repos_dir: Option<PathBuf>,
 
     /// Root directory for the V0 Credential Vault (file backend).
     /// Per ADR-0021 §1.2 + ADR-0022, default FileVault lives here.
+    /// Default: .gitgit/vault
     ///
     /// Env override: `GITGIT_VAULT_FILE_ROOT`, applied in `build_config`
     /// rather than by a clap `env` key -- the `env` feature is not enabled
     /// on the clap dependency, and the doc comment previously promised an
     /// override that was never read.
-    #[arg(long, global = true, default_value = DEFAULT_VAULT_FILE_ROOT)]
-    pub vault_file_root: PathBuf,
+    #[arg(long, global = true)]
+    pub vault_file_root: Option<PathBuf>,
 
     /// Root directory under which working trees (checkouts) live.
     ///
@@ -57,6 +59,12 @@ pub struct Cli {
     /// names this flag and the environment variable.
     #[arg(long, global = true, value_name = "DIR")]
     pub worktree_root: Option<PathBuf>,
+
+    /// The built web console, for `serve` to answer browsers with. Without
+    /// it the server answers Git and the API only.
+    /// Env override: `GITGIT_CONSOLE_DIR`.
+    #[arg(long, global = true, value_name = "DIR")]
+    pub console_dir: Option<PathBuf>,
 
     /// The largest push `serve` accepts, in MiB; 0 is no limit. A push is
     /// stored on disk to be checked before the repository sees it.
@@ -549,19 +557,17 @@ mod tests {
     /// whose `/api/*` has no authentication layer and whose
     /// `GET /api/vault/keys/:key` returns stored credentials. This
     /// parses the real command line rather than reading the constant, so
-    /// it pins what a user actually gets when they omit `--bind` — a
-    /// constant-only assertion would still pass if the clap
-    /// `default_value` were changed to something else.
+    /// it pins what a user actually gets when they omit `--bind`: no
+    /// address from the parser, and then the constant. That `serve` uses
+    /// the constant is pinned beside `build_config`.
     #[test]
     fn serve_defaults_to_loopback_rather_than_every_interface() {
         let cli = Cli::try_parse_from(["gitgit", "serve"]).unwrap();
+        assert_eq!(cli.bind, None);
         assert_eq!(
-            cli.bind, "127.0.0.1:8080",
+            crate::config::DEFAULT_BIND,
+            "127.0.0.1:8080",
             "omitting --bind must not expose the server beyond this machine"
-        );
-        assert!(
-            !cli.bind.starts_with("0.0.0.0"),
-            "a wildcard bind is the condition this test exists to prevent"
         );
     }
 
@@ -571,7 +577,7 @@ mod tests {
     #[test]
     fn an_explicit_wildcard_bind_is_still_accepted() {
         let cli = Cli::try_parse_from(["gitgit", "--bind", "0.0.0.0:8080", "serve"]).unwrap();
-        assert_eq!(cli.bind, "0.0.0.0:8080");
+        assert_eq!(cli.bind.as_deref(), Some("0.0.0.0:8080"));
     }
 
     /// `[FACT]` Any loopback address the caller types is honoured, so the
@@ -579,7 +585,7 @@ mod tests {
     #[test]
     fn an_explicit_loopback_bind_is_honoured() {
         let cli = Cli::try_parse_from(["gitgit", "--bind", "127.0.0.1:9999", "serve"]).unwrap();
-        assert_eq!(cli.bind, "127.0.0.1:9999");
+        assert_eq!(cli.bind.as_deref(), Some("127.0.0.1:9999"));
     }
 
     /// `[FACT]` The S3 credentials are environment variables and must

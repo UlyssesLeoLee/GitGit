@@ -1313,3 +1313,42 @@ jobs:
 
           echo "    ok  all $checked manifest entries resolve to an uploaded asset"
           echo "manifest/asset correspondence verified for $checked file(s)" >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------------------------------------------------------------------------
+  # The self-hosted server (ADR-0034)
+  # ---------------------------------------------------------------------------
+  # Built and installed by the workflow that also checks pull requests, from the
+  # tag the preflight resolved.
+  server:
+    name: release server
+    needs: verify-tag
+    permissions:
+      contents: read
+    uses: ./.github/workflows/server-package.yml
+    with:
+      ref: ${{ needs.verify-tag.outputs.tag }}
+
+  # After the draft exists, and apart from it: the correspondence check above is
+  # about the desktop installers and their manifests.
+  attach-server:
+    name: attach the server to the draft release
+    needs: [verify-tag, draft-release, server]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download the server packages
+        uses: actions/download-artifact@v4
+        with:
+          name: server-release
+          path: server
+      - name: Attach them
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify-tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" server/* --clobber --repo "$GITHUB_REPOSITORY"
+          have=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          for f in server/*; do
+            grep -qxF "$(basename "$f")" <<< "$have" || { echo "::error::$f is not on the release"; exit 1; }
+          done
