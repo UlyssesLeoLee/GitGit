@@ -197,6 +197,42 @@
           "tree": "dev",
           "resolvedOn": "2026-12-30",
           "resolvedBy": "minimatch 11.0.10 -> 11.0.25 (transitive, via the version-scoped pnpm.overrides pin)"
+        },
+        {
+          "id": "GHSA-rx28-c24h-x234",
+          "npmAdvisoryId": 1255200,
+          "module": "ws",
+          "severity": "high",
+          "version": "8.23.1",
+          "vulnerableVersions": ">=8.0.0 <8.23.2",
+          "patchedVersions": ">=8.23.2",
+          "tree": "dev",
+          "resolvedOn": "2026-12-30",
+          "resolvedBy": "ws 8.23.1 -> 8.23.2 (transitive through jsdom, lockfile only)"
+        },
+        {
+          "id": "GHSA-2xrw-5p2q-h55j",
+          "npmAdvisoryId": 1255210,
+          "module": "js-yaml",
+          "severity": "high",
+          "version": "4.3.2",
+          "vulnerableVersions": ">=4.0.0 <4.3.3",
+          "patchedVersions": ">=4.3.3",
+          "tree": "dev",
+          "resolvedOn": "2026-12-30",
+          "resolvedBy": "js-yaml 4.3.2 -> 4.3.3 (transitive through eslint, lockfile only)"
+        },
+        {
+          "id": "GHSA-w7p6-25gg-jppr",
+          "npmAdvisoryId": 1255213,
+          "module": "ws",
+          "severity": "high",
+          "version": "8.23.1",
+          "vulnerableVersions": ">=8.0.0 <8.23.2",
+          "patchedVersions": ">=8.23.2",
+          "tree": "dev",
+          "resolvedOn": "2026-12-30",
+          "resolvedBy": "ws 8.23.1 -> 8.23.2 (transitive through jsdom, lockfile only)"
         }
       ]
     },
@@ -617,6 +653,42 @@
           "tree": "dev",
           "resolvedOn": "2026-12-30",
           "resolvedBy": "minimatch 11.0.10 -> 11.0.25 (transitive, via the version-scoped pnpm.overrides pin)"
+        },
+        {
+          "id": "GHSA-rx28-c24h-x234",
+          "npmAdvisoryId": 1255200,
+          "module": "ws",
+          "severity": "high",
+          "version": "8.23.1",
+          "vulnerableVersions": ">=8.0.0 <8.23.2",
+          "patchedVersions": ">=8.23.2",
+          "tree": "dev",
+          "resolvedOn": "2026-12-30",
+          "resolvedBy": "ws 8.23.1 -> 8.23.2 (transitive through jsdom, lockfile only)"
+        },
+        {
+          "id": "GHSA-2xrw-5p2q-h55j",
+          "npmAdvisoryId": 1255210,
+          "module": "js-yaml",
+          "severity": "high",
+          "version": "4.3.2",
+          "vulnerableVersions": ">=4.0.0 <4.3.3",
+          "patchedVersions": ">=4.3.3",
+          "tree": "dev",
+          "resolvedOn": "2026-12-30",
+          "resolvedBy": "js-yaml 4.3.2 -> 4.3.3 (transitive through eslint, lockfile only)"
+        },
+        {
+          "id": "GHSA-w7p6-25gg-jppr",
+          "npmAdvisoryId": 1255213,
+          "module": "ws",
+          "severity": "high",
+          "version": "8.23.1",
+          "vulnerableVersions": ">=8.0.0 <8.23.2",
+          "patchedVersions": ">=8.23.2",
+          "tree": "dev",
+          "resolvedOn": "2026-12-30",
+          "resolvedBy": "ws 8.23.1 -> 8.23.2 (transitive through jsdom, lockfile only)"
         }
       ]
     }
