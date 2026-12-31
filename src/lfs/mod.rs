@@ -225,13 +225,31 @@ impl LfsStore {
         Ok(self.size(&pointer.oid)? == Some(pointer.size))
     }
 
-    /// An object a client was told not to send again counts as new, so that
-    /// [`Self::prune`] leaves it for the push that names it.
-    pub fn touch(&self, oid: &str) -> Result<()> {
-        let file = std::fs::OpenOptions::new()
-            .append(true)
-            .open(self.path(oid)?)?;
-        Ok(file.set_modified(SystemTime::now())?)
+    /// The size of an object a client need not send again. It counts as new
+    /// from here on, so that [`Self::prune`] leaves it for the push that
+    /// names it.
+    pub fn reuse(&self, oid: &str) -> Result<Option<u64>> {
+        let guard = self.removals()?;
+        guard.lock_shared()?;
+        let size = self.size(oid)?;
+        if size.is_some() {
+            let file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(self.path(oid)?)?;
+            file.set_modified(SystemTime::now())?;
+        }
+        Ok(size)
+    }
+
+    /// Locked while an object is removed, and shared while one is reused.
+    pub(crate) fn removals(&self) -> Result<File> {
+        std::fs::create_dir_all(&self.dir)?;
+        Ok(std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.dir.join("removals"))?)
     }
 
     /// Start storing `oid`. Nothing is visible before [`Upload::finish`].
@@ -313,6 +331,8 @@ impl LfsStore {
             }
             if delete {
                 // A client may have been told since that it is here.
+                let guard = self.removals()?;
+                guard.lock()?;
                 if std::fs::metadata(&path)?.modified()? >= limit {
                     continue;
                 }
