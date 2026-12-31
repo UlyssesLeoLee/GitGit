@@ -18,7 +18,7 @@ use url::form_urlencoded;
 
 use crate::error::{GitGitError, Result};
 use crate::identity::{now_unix_ms, Decision, Principal, Role, Scope};
-use crate::lfs::{check_path, is_digest, FileLock, LfsStore};
+use crate::lfs::{check_path, is_digest, FileLock, LfsStore, Pointer, Upload};
 use crate::objectstore::store::rfc3339_from_micros;
 use crate::project::rules::LfsSettings;
 use crate::server::access;
@@ -76,6 +76,37 @@ fn failed(error: GitGitError) -> Response {
             )
         }
     }
+}
+
+/// Why a file was not kept.
+pub(crate) enum Refused {
+    TooLarge,
+    Incomplete,
+    Failed(GitGitError),
+}
+
+/// Keep what a request sends.
+pub(crate) async fn receive(
+    mut upload: Upload,
+    body: Body,
+    settings: &LfsSettings,
+) -> std::result::Result<Pointer, Refused> {
+    let mut body = body.into_data_stream();
+    while let Some(chunk) = body.next().await {
+        let chunk = chunk.map_err(|e| {
+            tracing::warn!(error = %e, "a large file did not arrive in full");
+            Refused::Incomplete
+        })?;
+        if settings.too_large(upload.size() + chunk.len() as u64) {
+            return Err(Refused::TooLarge);
+        }
+        upload.write(&chunk).map_err(Refused::Failed)?;
+    }
+    // Waits for the disk, which may take a while for a film.
+    tokio::task::spawn_blocking(move || upload.finish())
+        .await
+        .unwrap_or_else(|e| Err(GitGitError::Http(format!("upload task: {e}"))))
+        .map_err(Refused::Failed)
 }
 
 /// One request, by somebody who may at least read the repository.
@@ -338,24 +369,15 @@ impl Call<'_> {
         if announced.is_some_and(|n| self.settings.too_large(n)) {
             return Err(too_large());
         }
-        let mut upload = self.store.upload(oid).map_err(failed)?;
-        let mut body = body.into_data_stream();
-        while let Some(chunk) = body.next().await {
-            let chunk = chunk.map_err(|e| {
-                tracing::warn!(error = %e, oid, "a large file did not arrive in full");
-                refuse(StatusCode::BAD_REQUEST, "the file is incomplete")
-            })?;
-            if self.settings.too_large(upload.size() + chunk.len() as u64) {
-                return Err(too_large());
+        let upload = self.store.upload(oid).map_err(failed)?;
+        match receive(upload, body, &self.settings).await {
+            Ok(_) => Ok(StatusCode::OK.into_response()),
+            Err(Refused::TooLarge) => Err(too_large()),
+            Err(Refused::Incomplete) => {
+                Err(refuse(StatusCode::BAD_REQUEST, "the file is incomplete"))
             }
-            upload.write(&chunk).map_err(failed)?;
+            Err(Refused::Failed(e)) => Err(failed(e)),
         }
-        // Waits for the disk, which may take a while for a film.
-        tokio::task::spawn_blocking(move || upload.finish())
-            .await
-            .unwrap_or_else(|e| Err(GitGitError::Http(format!("upload task: {e}"))))
-            .map_err(failed)?;
-        Ok(StatusCode::OK.into_response())
     }
 
     // ─── Locks ────────────────────────────────────────────────────────

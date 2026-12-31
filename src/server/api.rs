@@ -439,7 +439,10 @@ pub fn build_api_router(state: AppState) -> Router<AppState> {
                 .merge(project_api::maintainer_routes()),
             Role::Maintainer,
         ))
-        .merge(with_role(files_api::developer_routes(), Role::Developer))
+        .merge(with_role(
+            files_api::developer_routes().merge(project_api::developer_routes()),
+            Role::Developer,
+        ))
         .merge(with_role(identity_api::owner_routes(), Role::Owner))
         .merge(identity_api::account_routes())
         .merge(admin)

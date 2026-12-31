@@ -71,6 +71,17 @@ impl Pointer {
     }
 }
 
+impl std::fmt::Display for Pointer {
+    /// Byte for byte what git-lfs writes: the same content has to be the
+    /// same blob.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { oid, size } = self;
+        writeln!(f, "version https://git-lfs.github.com/spec/v1")?;
+        writeln!(f, "oid sha256:{oid}")?;
+        writeln!(f, "size {size}")
+    }
+}
+
 /// What a blob is: its size, and the pointer if it is one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlobInfo {
@@ -255,7 +266,16 @@ impl LfsStore {
 
     /// Start storing `oid`. Nothing is visible before [`Upload::finish`].
     pub fn upload(&self, oid: &str) -> Result<Upload> {
-        let to = self.path(oid)?;
+        self.path(oid)?;
+        self.receive(Some(oid.to_string()))
+    }
+
+    /// Start storing content whose digest is not known yet.
+    pub fn upload_any(&self) -> Result<Upload> {
+        self.receive(None)
+    }
+
+    fn receive(&self, oid: Option<String>) -> Result<Upload> {
         let tmp = self.dir.join("tmp");
         std::fs::create_dir_all(&tmp)?;
         remove_stale(&tmp);
@@ -263,8 +283,8 @@ impl LfsStore {
         Ok(Upload {
             file: Some(File::create(&at)?),
             at,
-            to,
-            oid: oid.to_string(),
+            store: self.clone(),
+            oid,
             hash: Sha256::new(),
             size: 0,
         })
@@ -381,8 +401,9 @@ fn remove_stale(tmp: &Path) {
 pub struct Upload {
     file: Option<File>,
     at: PathBuf,
-    to: PathBuf,
-    oid: String,
+    store: LfsStore,
+    /// What it has to be, if that was said.
+    oid: Option<String>,
     hash: Sha256,
     size: u64,
 }
@@ -402,28 +423,31 @@ impl Upload {
     }
 
     /// Keep it, if it is what its name says.
-    pub fn finish(mut self) -> Result<u64> {
-        let got = hex::encode(std::mem::take(&mut self.hash).finalize());
-        if got != self.oid {
+    pub fn finish(mut self) -> Result<Pointer> {
+        let oid = hex::encode(std::mem::take(&mut self.hash).finalize());
+        if let Some(expected) = self.oid.as_ref().filter(|e| **e != oid) {
             return Err(GitGitError::InvalidRequest(format!(
-                "the content does not match its id: expected {}, received {got}",
-                self.oid
+                "the content does not match its id: expected {expected}, received {oid}"
             )));
         }
+        let to = self.store.path(&oid)?;
         if let Some(file) = self.file.take() {
             file.sync_all()?;
         }
-        if let Some(parent) = self.to.parent() {
+        if let Some(parent) = to.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        if let Err(e) = std::fs::rename(&self.at, &self.to) {
+        if let Err(e) = std::fs::rename(&self.at, &to) {
             // Windows does not replace a file somebody is reading, and the
             // same name is the same content.
-            if !self.to.is_file() {
+            if !to.is_file() {
                 return Err(e.into());
             }
         }
-        Ok(self.size)
+        Ok(Pointer {
+            oid,
+            size: self.size,
+        })
     }
 }
 
@@ -487,7 +511,7 @@ mod tests {
             let mut up = store.upload(&oid).unwrap();
             up.write(b"hel").unwrap();
             up.write(b"lo").unwrap();
-            assert_eq!(up.finish().unwrap(), 5);
+            assert_eq!(up.finish().unwrap().size, 5);
         }
         assert_eq!(store.size(&oid).unwrap(), Some(5));
         let usage = Usage {

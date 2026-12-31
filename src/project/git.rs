@@ -216,6 +216,42 @@ impl Git {
         Ok((buf, true))
     }
 
+    /// Hand a command's output to `sink` piece by piece.
+    pub fn run_to(&self, args: &[&str], mut sink: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
+        let mut cmd = self.command(args);
+        cmd.stdin(Stdio::null()).stderr(Stdio::null());
+        let mut child = cmd.spawn().map_err(|source| GitGitError::GitSubprocess {
+            cmd: format!("git {}", args.first().copied().unwrap_or_default()),
+            source,
+        })?;
+        let mut copied = Ok(());
+        if let Some(mut out) = child.stdout.take() {
+            let mut chunk = vec![0u8; 64 * 1024];
+            copied = loop {
+                match out.read(&mut chunk) {
+                    Ok(0) => break Ok(()),
+                    Ok(n) => {
+                        if let Err(e) = sink(&chunk[..n]) {
+                            break Err(e);
+                        }
+                    }
+                    Err(e) => break Err(e.into()),
+                }
+            };
+        }
+        // Its output is closed by now, so this does not wait for long.
+        let status = child.wait()?;
+        copied?;
+        if !status.success() {
+            return Err(GitGitError::GitExit {
+                cmd: args.first().copied().unwrap_or_default().to_string(),
+                status: status.code().unwrap_or(-1),
+                stderr: String::new(),
+            });
+        }
+        Ok(())
+    }
+
     /// The commit a branch points at.
     pub fn branch(&self, branch: &str) -> Result<Option<String>> {
         crate::git::refs::Refs::open(&self.dir).resolve(&format!("refs/heads/{branch}"))
@@ -283,13 +319,20 @@ impl Git {
         Ok(String::from_utf8_lossy(&out).trim().to_string())
     }
 
-    /// `tree` with some files replaced by blobs.
-    pub fn tree_with(&self, tree: &str, files: &[(String, String, String)]) -> Result<String> {
+    /// Do something with a new index that is removed afterwards.
+    pub fn with_index<T>(&self, f: impl FnOnce(&Git) -> Result<T>) -> Result<T> {
         let index = self
             .dir
             .join(format!("gitgit-index-{}", uuid::Uuid::new_v4().simple()));
         let git = self.with_env("GIT_INDEX_FILE", index.clone().into_os_string());
-        let result = (|| {
+        let result = f(&git);
+        let _ = std::fs::remove_file(&index);
+        result
+    }
+
+    /// `tree` with some files replaced by blobs.
+    pub fn tree_with(&self, tree: &str, files: &[(String, String, String)]) -> Result<String> {
+        self.with_index(|git| {
             git.run(&["read-tree", tree])?;
             let mut spec = Vec::new();
             for (mode, blob, path) in files {
@@ -297,9 +340,7 @@ impl Git {
             }
             git.run_in(&["update-index", "-z", "--index-info"], &spec)?;
             git.text(&["write-tree"])
-        })();
-        let _ = std::fs::remove_file(&index);
-        result
+        })
     }
 
     pub fn commit_tree(
