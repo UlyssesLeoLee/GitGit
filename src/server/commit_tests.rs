@@ -383,6 +383,20 @@ async fn content_is_kept_where_the_attributes_say() {
     .await;
     assert_eq!(pointer(&s, "work", "m.glb").unwrap().size, 4);
 
+    // Without the rule again, however it goes, the content is back in git.
+    let rules = json!({ "branch": "work", "message": "m", "actions": [{ "action": "delete", "path": ".gitattributes" }] });
+    let off = s.ok("dev", "POST", "/commits", rules).await;
+    assert_eq!(changed(&off), ["deleted .gitattributes", "modified m.glb"]);
+    assert_eq!(
+        repo(&s).file_at("work", "m.glb").unwrap().unwrap(),
+        b"\0two"
+    );
+    let paths = json!([{ "path": ".gitattributes" }]);
+    let on = json!({ "branch": "work", "commit": tracked["commit"], "paths": paths });
+    let on = s.ok("dev", "POST", "/restore", on).await;
+    assert_eq!(changed(&on), ["added .gitattributes", "modified m.glb"]);
+    assert_eq!(pointer(&s, "work", "m.glb").unwrap().size, 4);
+
     // A version from before the rule comes back as a large file ...
     let paths = json!([{ "path": "m.glb" }]);
     let old = json!({ "branch": "work", "commit": plain["commit"], "paths": paths });

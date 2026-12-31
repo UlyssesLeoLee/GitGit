@@ -225,6 +225,12 @@ fn changes(base: &Tree, now: &Tree) -> Vec<Change> {
         .collect()
 }
 
+/// The paths that git will know by the names read from it.
+fn readable(tree: &Tree) -> Vec<String> {
+    let odd = |p: &&String| !p.contains(char::REPLACEMENT_CHARACTER);
+    tree.keys().filter(odd).cloned().collect()
+}
+
 fn is_regular(mode: &str) -> bool {
     matches!(mode, PLAIN | EXECUTABLE)
 }
@@ -534,6 +540,14 @@ impl Project<'_> {
                 )));
             }
             let is_rules = |p: &str| p.rsplit('/').next() == Some(ATTRIBUTES);
+            // Other rules, by whatever way they came, are other rules for
+            // the files that are here already.
+            let gone = base.keys().filter(|p| !now.contains_key(*p));
+            let all = all || touched.iter().chain(gone).any(|p| is_rules(p));
+            let had_rule = match all {
+                true => self.tracked(git, &readable(base))?,
+                false => BTreeSet::new(),
+            };
             for path in touched.iter().filter(|p| is_rules(p)) {
                 if let Some((mode, content)) = now.get_mut(path) {
                     let id = self.object_for(path, content, false)?;
@@ -544,11 +558,7 @@ impl Project<'_> {
             update_index(git, &spec)?;
 
             let look_at: Vec<String> = match all {
-                true => now
-                    .keys()
-                    .filter(|p| !p.contains(char::REPLACEMENT_CHARACTER))
-                    .cloned()
-                    .collect(),
+                true => readable(now),
                 false => touched,
             };
             let tracked = self.tracked(git, &look_at)?;
@@ -575,9 +585,13 @@ impl Project<'_> {
                         let pointer = info.and_then(|i| i.pointer.clone());
                         let size = info.map_or(0, |i| i.size);
                         // What this commit is not about stays as it is, even
-                        // if its content is missing, unless a new rule
-                        // covers it.
-                        if untouched && (pointer.is_some() || !large) {
+                        // if its content is missing, unless a rule for it
+                        // came or went.
+                        let settled = match pointer {
+                            Some(_) => large || !had_rule.contains(path),
+                            None => !large,
+                        };
+                        if untouched && settled {
                             continue;
                         }
                         self.normalise(path, id, size, pointer, large)?;
