@@ -233,6 +233,30 @@
           "tree": "dev",
           "resolvedOn": "2026-12-30",
           "resolvedBy": "ws 8.23.1 -> 8.23.2 (transitive through jsdom, lockfile only)"
+        },
+        {
+          "id": "GHSA-25qv-j4h4-x525",
+          "npmAdvisoryId": 1255230,
+          "module": "ws",
+          "severity": "high",
+          "version": "8.23.2",
+          "vulnerableVersions": ">=8.0.0 <8.23.4",
+          "patchedVersions": ">=8.23.4",
+          "tree": "dev",
+          "resolvedOn": "2026-12-30",
+          "resolvedBy": "ws 8.23.2 -> 8.23.4 (transitive through jsdom, lockfile only)"
+        },
+        {
+          "id": "GHSA-8862-65x6-997w",
+          "npmAdvisoryId": 1255226,
+          "module": "ws",
+          "severity": "high",
+          "version": "8.23.2",
+          "vulnerableVersions": ">=8.0.0 <8.23.4",
+          "patchedVersions": ">=8.23.4",
+          "tree": "dev",
+          "resolvedOn": "2026-12-30",
+          "resolvedBy": "ws 8.23.2 -> 8.23.4 (transitive through jsdom, lockfile only)"
         }
       ]
     },
@@ -689,6 +713,30 @@
           "tree": "dev",
           "resolvedOn": "2026-12-30",
           "resolvedBy": "ws 8.23.1 -> 8.23.2 (transitive through jsdom, lockfile only)"
+        },
+        {
+          "id": "GHSA-25qv-j4h4-x525",
+          "npmAdvisoryId": 1255230,
+          "module": "ws",
+          "severity": "high",
+          "version": "8.23.2",
+          "vulnerableVersions": ">=8.0.0 <8.23.4",
+          "patchedVersions": ">=8.23.4",
+          "tree": "dev",
+          "resolvedOn": "2026-12-30",
+          "resolvedBy": "ws 8.23.2 -> 8.23.4 (transitive through jsdom, lockfile only)"
+        },
+        {
+          "id": "GHSA-8862-65x6-997w",
+          "npmAdvisoryId": 1255226,
+          "module": "ws",
+          "severity": "high",
+          "version": "8.23.2",
+          "vulnerableVersions": ">=8.0.0 <8.23.4",
+          "patchedVersions": ">=8.23.4",
+          "tree": "dev",
+          "resolvedOn": "2026-12-30",
+          "resolvedBy": "ws 8.23.2 -> 8.23.4 (transitive through jsdom, lockfile only)"
         }
       ]
     }

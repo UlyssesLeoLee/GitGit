@@ -562,6 +562,25 @@ async fn a_merge_request_shows_which_content_changed_and_unused_content_can_go()
     let zero = std::time::Duration::ZERO;
     assert_eq!(store.prune(&repo, day, true).unwrap().objects, 0);
     assert_eq!(store.prune(&repo, zero, false).unwrap().objects, 1);
+    // An object that is about to be reused is not removed.
+    let reusing = store.removals().unwrap();
+    reusing.lock_shared().unwrap();
+    let (of, at) = (store.clone(), repo.clone());
+    let pruned = std::thread::spawn(move || of.prune(&at, zero, true));
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let unused = hex::encode(sha2::Sha256::digest("unused"));
+    // A wrong size is refused, and does not make the object count as new.
+    let changed = || {
+        let at = store.path(&unused).unwrap();
+        std::fs::metadata(at).unwrap().modified().unwrap()
+    };
+    let before = changed();
+    assert_eq!(store.reuse(&unused, 7).unwrap(), Some(6));
+    assert_eq!(changed(), before);
+    assert_eq!(store.reuse(&unused, 6).unwrap(), Some(6));
+    assert!(changed() > before);
+    drop(reusing);
+    assert_eq!(pruned.join().unwrap().unwrap().objects, 0);
     // A push that was checked keeps its content until it is through.
     let push = s.state.projects.store.pushing(REPO).unwrap();
     let config = s.state.config.clone();
